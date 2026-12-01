@@ -142,6 +142,7 @@ env1/
 !.env.example
 *.local.py
 videoHelper.local.py
+config_local.py
 
 # Playwright
 playwright-report/

@@ -1,4 +1,4 @@
-﻿# yuketangHelperSCUTLite
+# yuketangHelperSCUTLite
 
 雨课堂课程辅助脚本。
 
@@ -45,7 +45,19 @@ playwright install
 
 ## 使用前配置
 
-在 `videoHelper.py` 顶部填入你自己的配置。
+推荐用**私有配置文件**的方式填写，这样凭证不会被提交到仓库：
+
+```bash
+# 1. 复制模板
+copy config_local.example.py config_local.py      # Windows
+cp config_local.example.py config_local.py        # macOS / Linux
+
+# 2. 编辑 config_local.py，填入自己的 cookie 和 AI 配置
+```
+
+`config_local.py` 已被 `.gitignore` 忽略，`videoHelper.py` 会自动 `from config_local import *` 覆盖同名配置项。
+
+也可以直接改 `videoHelper.py` 顶部的配置，但**千万别把填了凭证的文件提交上去**。
 
 ### 课程登录信息
 
@@ -55,6 +67,9 @@ playwright install
 - `url_root`
 
 这些值需要在你已经登录雨课堂后，从浏览器开发者工具中获取。 [参考](https://blog.csdn.net/lenfranky/article/details/90316262)
+
+> 嫌找 cookie 麻烦的话，可以直接把任意请求的**整条 Cookie 请求头**粘到 `raw_cookie`，
+> 脚本会自动解析出 `csrftoken` / `sessionid` / `university_id` 三项。
 
 
 ### AI 配置
@@ -129,6 +144,29 @@ python videoHelper.py
 9. 匹配选项并自动提交答案
 10. 最后汇总未成功答出的题目
 
+### 考试模块修复说明
+
+修复了三个导致「部分题目永远答不出来」的问题：
+
+1. **判断题提取不到选项**
+   考试接口里判断题的选项是 `[{"key": "true", "value": ""}, {"key": "false", "value": ""}]`，
+   `value` 为空字符串。原逻辑 `if not option_text: continue` 会把两个选项全部丢弃，
+   导致判断题被判定为「无选项」而直接跳过。现在会按 key 合成「正确 / 错误」。
+
+2. **判断题答案匹配**
+   新增判断题专用分支：按「对/错/正确/错误/true/false/√/×」等语义直接映射到
+   `true` / `false`，不再依赖字面匹配。
+
+3. **提交接口多传了 `record` 字段**
+   原代码提交 `answer_problem` 时带了 `record: [...]`，实测服务端返回
+   `errcode 10011`（参数错误），所有答案都提交失败。考试前端本身不传该字段，
+   现已移除，提交正常。
+
+4. **只补未答题目**
+   新增读取 `/exam_room/cache_results?exam_id=...`（服务端已答记录），
+   已答题目自动跳过，不会重复作答（考试每题只有一次机会），
+   中断后重跑可以安全续答。
+
 ## 搜索增强说明
 
 当题目里出现明显的时效性特征时，脚本会优先尝试搜索，例如：
@@ -157,3 +195,40 @@ python videoHelper.py
 - 部分考试页面会在点击第一次“开始答题”后新开一个标签页，脚本当前已按这个流程处理。
 - 如果第二个考试页中的“开始”按钮文案或结构发生变化，可能需要继续调整 Playwright 选择器。
 - 如果搜索结果不理想，可以根据终端打印出的 query 继续优化检索策略。
+
+## 作业自动作答（新增）
+
+脚本现在会自动识别每一讲的**作业节点**（`leaf_type = 6`），完成：拉取题目 → 解密 → LLM 作答 → 逐题提交。
+
+相关开关（`videoHelper.py` 顶部）：
+
+```python
+homework_helper_enabled = True       # 作业总开关
+homework_ai_helper_enabled = True    # 是否调用 AI 作答
+homework_auto_submit_enabled = False  # 默认关闭；是否自动提交（False 则只识别不提交）
+homework_debug_enabled = False       # 打印字体解码表信息
+```
+
+### 题目字体解密说明
+
+作业题干和选项在接口返回里是乱码（如 `做宜史即疫西吸总左避`），真实内容靠一个
+**随每次请求动态生成**的 TTF 字体渲染。字体里字形名是假的，但字形轮廓与基准字体
+Source Han Sans SC / Noto Sans SC 完全一致。
+
+脚本流程：
+
+1. 用基准字体预先算出 `font_index.json`：**字形轮廓 MD5 → 真实汉字**
+2. 每次请求作业时，下载该响应配对的字体（`data.font` 字段）
+3. 对字体里每个字形计算轮廓 MD5，反查索引得到真实字符
+4. 只替换 `xuetangx-com-encrypted-font` span 内的字符，span 外正常文字保持原样
+
+`font_index.json`（约 1.2MB）是运行必需文件，必须与 `videoHelper.py` 放在同一目录。
+
+### 注意事项
+
+- 作业**每题只有一次提交机会**（`max_retry = 1`），提交后不可修改。
+- 作业页面启用了反作弊 SDK（`/c27/anti-cheat/`），会检测 webdriver / headless 等特征，
+  纯接口提交可能命中其规则，请自行评估风险。
+- 支持题型：单选（ProblemType=1）、多选（=2）、投票（=3）、判断（=6）；
+  填空（=4）、材料（=10）等会跳过，避免乱提交。
+- **投票题也是计分的**（服务端会返回 `is_correct`），不是随便投都能对，AI 照样可能答错。

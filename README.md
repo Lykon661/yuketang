@@ -6,6 +6,17 @@
 
 本项目基于 [Cat1007/yuketangHelperSCUTLite](https://github.com/Cat1007/yuketangHelperSCUTLite) 进行二次开发和扩展。
 
+## 下载即用（Windows 免安装版）
+
+不想装 Python 的话，直接到 [Releases](https://github.com/Lykon661/yuketang/releases/latest) 下载 `yuketang-windows-x64-*.zip`：
+
+1. 完整解压，双击 `run.bat`，首次会自动生成 `config_local.py` 并用记事本打开
+2. 填好 `url_root`、Cookie 和 AI 配置后保存，双击 `check.bat` 自检
+3. 再双击 `run.bat` 开始，详见压缩包里的 `使用说明.txt`
+
+压缩包内置 Python 运行环境和全部依赖，考试功能默认使用系统自带的 Edge / Chrome。
+推送 `v*` 标签时由 GitHub Actions 自动构建并发布（`.github/workflows/release.yml`）。
+
 ## 当前功能
 
 - 自动刷课程视频

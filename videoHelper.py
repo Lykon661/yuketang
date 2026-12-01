@@ -1095,13 +1095,27 @@ def try_click_exam_entry_button(page, on_exam_system_page=False):
     return None
 
 
+def launch_exam_browser(playwright):
+    """优先用 Playwright 自带的 Chromium；没装时退回系统自带的 Edge / Chrome，免去 playwright install。"""
+    errors = []
+    for channel in (None, "msedge", "chrome"):
+        try:
+            if channel:
+                return playwright.chromium.launch(headless=exam_browser_headless, channel=channel)
+            return playwright.chromium.launch(headless=exam_browser_headless)
+        except Exception as e:
+            errors.append((channel or "chromium") + ": " + str(e).strip().splitlines()[0][:200])
+    raise Exception("找不到可用的浏览器（Chromium / Edge / Chrome 都启动失败），"
+                    "请安装 Edge 或运行 playwright install chromium。详情：" + " | ".join(errors))
+
+
 def resolve_exam_context_by_browser(exam_item, course):
     if sync_playwright is None:
         raise Exception("未安装 playwright，请先执行 pip install playwright 并运行 playwright install")
 
     exam_page_url = build_exam_page_url(course["course_sign"], course["classroom_id"], exam_item["id"])
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=exam_browser_headless)
+        browser = launch_exam_browser(playwright)
         context = browser.new_context(user_agent=user_agent)
         try:
             cookies = build_course_browser_cookies()

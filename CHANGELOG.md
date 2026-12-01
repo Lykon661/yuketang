@@ -1,5 +1,12 @@
 # 更新日志 / 优化说明
 
+## 2026-12-01 Windows 免安装版
+
+📦 发布
+- 新增 GitHub Actions 自动打包：推送 `v*` 标签即生成内置 Python 和依赖的 Windows 压缩包并发布到 Releases
+- 压缩包自带 `run.bat` / `check.bat` / `install_browser.bat` 和 `使用说明.txt`，首次运行自动生成 `config_local.py`
+- 考试浏览器：Playwright 自带 Chromium 不可用时自动改用系统 Edge / Chrome，无需 `playwright install`
+
 ## 2026-12-01 稳定性与安全性修复
 
 🔧 修复（会造成实际损失的问题）

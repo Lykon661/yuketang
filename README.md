@@ -15,7 +15,7 @@
 3. 再双击 `run.bat` 开始，详见压缩包里的 `使用说明.txt`
 
 压缩包内置 Python 运行环境和全部依赖，考试功能默认使用系统自带的 Edge / Chrome。
-推送 `v*` 标签时由 GitHub Actions 自动构建并发布（`.github/workflows/release.yml`）。
+推送 `v*` 标签或在网页上发布 Release 时由 GitHub Actions 自动构建并上传（`.github/workflows/release.yml`）。
 
 ## 当前功能
 

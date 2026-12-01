@@ -6,6 +6,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upload to this existing release tag (e.g. v1.0.0); empty = build only"
+        required: false
+        default: ""
 
 concurrency:
   group: release-${{ github.ref }}
@@ -16,6 +21,9 @@ permissions:
 env:
   PY_VERSION: "3.12.10"
   PKG: yuketang
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+  RELEASE_TAG: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
   build:
@@ -73,7 +81,7 @@ jobs:
         id: zip
         shell: pwsh
         run: |
-          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-" + $env:GITHUB_SHA.Substring(0,7) }
+          $tag = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "dev-" + $env:GITHUB_SHA.Substring(0,7) }
           $name = "$env:PKG-windows-x64-$tag.zip"
           Compress-Archive -Path "dist\$env:PKG" -DestinationPath $name
           "name=$name" >> $env:GITHUB_OUTPUT
@@ -85,9 +93,10 @@ jobs:
           path: ${{ steps.zip.outputs.name }}
 
       - name: Publish GitHub Release
-        if: github.ref_type == 'tag'
+        if: env.RELEASE_TAG != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           files: ${{ steps.zip.outputs.name }}
           generate_release_notes: true
           body: |

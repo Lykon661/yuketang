@@ -54,6 +54,10 @@ class ParseTrueFalseTest(unittest.TestCase):
         self.assertEqual(vh.parse_true_false_answer("错"), "false")
         self.assertEqual(vh.parse_true_false_answer("不正确"), "false")
         self.assertEqual(vh.parse_true_false_answer("×"), "false")
+        self.assertEqual(vh.parse_true_false_answer("✔️"), "true")
+        self.assertEqual(vh.parse_true_false_answer("&radic;"), "true")
+        self.assertEqual(vh.parse_true_false_answer("❌"), "false")
+        self.assertEqual(vh.parse_true_false_answer("&times;"), "false")
         self.assertIsNone(vh.parse_true_false_answer("不确定的内容xyz"))
 
 
@@ -79,6 +83,18 @@ class MatchAnswerToOptionsTest(unittest.TestCase):
         problem = {"problem_id": 2, "options": [{"key": "true", "value": ""}, {"key": "false", "value": ""}]}
         matched = vh.match_answer_to_options(problem, "错")
         self.assertEqual([m["submit_value"] for m in matched], ["false"])
+
+    def test_true_false_symbol_options(self):
+        # 判断题选项是 A/B，显示为勾和叉（含 HTML 实体、emoji 写法）
+        for true_text, false_text in (("√", "×"), ("✓", "✗"), ("&radic;", "&times;"),
+                                      ("✔️", "❌"), ("<span>✅</span>", "✖"), ("对", "错")):
+            problem = {"problem_id": 4, "options": [
+                {"key": "A", "value": true_text}, {"key": "B", "value": false_text}]}
+            for answer, expected in (("A", "A"), ("答案是B", "B"), ("√", "A"), ("×", "B"),
+                                     ("正确", "A"), ("错误", "B"), ("true", "A"), ("False", "B")):
+                with self.subTest(options=(true_text, false_text), answer=answer):
+                    self.assertEqual(self.labels(vh.match_answer_to_options(problem, answer)), [expected])
+            self.assertEqual(vh.match_answer_to_options(problem, "不确定"), [])
 
     def test_text_fallback_requires_unique_match(self):
         problem = {

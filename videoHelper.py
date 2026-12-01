@@ -6,6 +6,7 @@ import requests
 import re
 import json
 import base64
+import html
 from urllib.parse import urlparse
 
 try:
@@ -216,11 +217,13 @@ def parse_true_false_answer(answer_text):
     """把 AI 对判断题的回答解析为 "true" / "false"，无法判断时返回 None。
     先识别否定表述（不正确/不对/不是/错/否...），再识别肯定表述；
     "不错""没错"属于肯定，先替换掉，避免被"错"误判。"""
-    text = normalize_text(answer_text).lower()
+    # 选项可能带 HTML 实体（&radic; &times;）或 emoji 变体选择符（✔️），先还原
+    text = strip_html_tags(html.unescape(str(answer_text or "")))
+    text = text.replace("️", "").replace("︎", "").lower()
     text = text.replace("不错", "对").replace("没错", "对")
-    if re.search(r"不正确|不对|不是|错|否|false|×|✗", text):
+    if re.search(r"不正确|不对|不是|错|否|false|[×✗✘✕✖❌❎☒]", text):
         return "false"
-    if re.search(r"正确|对|是|true|√|✓", text):
+    if re.search(r"正确|对|是|true|[√✓✔✅☑]", text):
         return "true"
     return None
 
@@ -1593,6 +1596,25 @@ def match_answer_to_options(problem, suggested_answer):
                 if str(option_item.get("submit_value")).lower() == target_value:
                     return [option_item]
         return []
+
+    # 判断题的另一种形态：选项是 A/B，显示为 √/×、对/错、正确/错误 等。
+    # 先认字母（"B"），认不出再按对错语义匹配（"×"、"错误"、"false"）。
+    if len(options) == 2:
+        option_values = [
+            parse_true_false_answer(option_item["text"])
+            if len(strip_html_tags(html.unescape(str(option_item["text"])))) <= 4 else None
+            for option_item in options
+        ]
+        if set(option_values) == {"true", "false"}:
+            labels = extract_answer_labels(suggested_answer)
+            if len(labels) == 1:
+                for option_item in options:
+                    if option_item["normalized_label"] == labels[0]:
+                        return [option_item]
+            target_value = parse_true_false_answer(suggested_answer)
+            if target_value:
+                return [options[option_values.index(target_value)]]
+            return []
 
     option_map = {}
     for option_item in options:

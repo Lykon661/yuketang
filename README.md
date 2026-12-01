@@ -205,7 +205,7 @@ python videoHelper.py
 ```python
 homework_helper_enabled = True       # 作业总开关
 homework_ai_helper_enabled = True    # 是否调用 AI 作答
-homework_auto_submit_enabled = True  # 是否自动提交（False 则只识别不提交）
+homework_auto_submit_enabled = False  # 默认关闭；是否自动提交（False 则只识别不提交）
 homework_debug_enabled = False       # 打印字体解码表信息
 ```
 

@@ -62,7 +62,7 @@ study_helper_temperature = 0.2
 # homework helper config（作业自动作答）
 homework_helper_enabled = True
 homework_ai_helper_enabled = True
-homework_auto_submit_enabled = True
+homework_auto_submit_enabled = False  # 作业提交后不可撤回，默认只作答不提交；确认无误后再改为 True
 homework_debug_enabled = False
 
 # search helper config
@@ -130,6 +130,19 @@ leaf_type = {
 
 def normalize_text(text):
     return re.sub(r"\s+", " ", str(text)).strip()
+
+
+def parse_true_false_answer(answer_text):
+    """把 AI 对判断题的回答解析为 "true" / "false"，无法判断时返回 None。
+    先识别否定表述（不正确/不对/不是/错/否...），再识别肯定表述；
+    "不错""没错"属于肯定，先替换掉，避免被"错"误判。"""
+    text = normalize_text(answer_text).lower()
+    text = text.replace("不错", "对").replace("没错", "对")
+    if re.search(r"不正确|不对|不是|错|否|false|×|✗", text):
+        return "false"
+    if re.search(r"正确|对|是|true|√|✓", text):
+        return "true"
+    return None
 
 
 def copy_to_clipboard(text):
@@ -1426,12 +1439,7 @@ def match_answer_to_options(problem, suggested_answer):
     # 判断题专用分支：选项是 true/false，直接按语义判断，比字面匹配可靠
     submit_values = {str(option_item.get("submit_value")).lower() for option_item in options}
     if submit_values == {"true", "false"}:
-        answer_text = normalize_text(suggested_answer)
-        target_value = None
-        if re.search(r"错|不正确|不对|false|×|✗|否", answer_text, re.I) and not re.search(r"不错|没错", answer_text):
-            target_value = "false"
-        elif re.search(r"对|正确|true|√|✓|是|不错|没错", answer_text, re.I):
-            target_value = "true"
+        target_value = parse_true_false_answer(suggested_answer)
         if target_value:
             for option_item in options:
                 if str(option_item.get("submit_value")).lower() == target_value:
@@ -1813,14 +1821,8 @@ def build_homework_answer(problem_type, options, ai_result):
     answer_segment = matched.group(1) if matched else result_text
 
     if problem_type == 6:
-        # 判断题：先把"错"类判掉，再判"对"类，避免"不正确"被"正确"误命中
-        answer_text = normalize_text(answer_segment)
-        if re.search(r"不错|没错|正确|对|true|√|✓|是", answer_text, re.I) and \
-           not re.search(r"不正确|不对|错误", answer_text):
-            return ["true"]
-        if re.search(r"错误|不正确|不对|错|false|×|✗|否", answer_text, re.I):
-            return ["false"]
-        return None
+        value = parse_true_false_answer(answer_segment)
+        return [value] if value else None
 
     valid_keys = [str(option.get("key")).upper() for option in options if option.get("key")]
     labels = extract_answer_labels(answer_segment)

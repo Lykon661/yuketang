@@ -160,7 +160,7 @@ if leaf.get("leaf_type") in (leaf_type["video"], leaf_type["discussion"], leaf_t
 ```python
 homework_helper_enabled = True       # 作业总开关
 homework_ai_helper_enabled = True    # 是否调用 AI 作答
-homework_auto_submit_enabled = True  # 是否自动提交（False = 只识别不交）
+homework_auto_submit_enabled = False  # 默认关闭；是否自动提交（False = 只识别不交）
 homework_debug_enabled = False       # 打印字体解码表信息
 ```
 

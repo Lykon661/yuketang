@@ -80,10 +80,11 @@ cp config_local.example.py config_local.py        # macOS / Linux
 
 当前代码兼容两种写法：
 
-- 完整接口地址，例如 `https://api.minimaxi.com/v1/text/chatcompletion_v2`
-- 基础地址 `https://api.minimaxi.com/v1`
+- 完整接口地址，例如 `https://api.deepseek.com/v1/chat/completions`
+- 只填到 `/v1`，例如 `https://api.deepseek.com/v1`，脚本会自动补成 `/v1/chat/completions`
 
-脚本会自动补成 `.../text/chatcompletion_v2`。
+MiniMax 域名填到 `/v1` 时会补成它自己的 `.../text/chatcompletion_v2`。
+AI 请求遇到 429 / 5xx 会自动重试；推理模型输出的 `<think>` 思考过程会被去掉。
 
 ### 搜索配置
 
@@ -99,8 +100,16 @@ cp config_local.example.py config_local.py        # macOS / Linux
 
 - `video_auto_watch_enabled`
   `True` 表示刷视频，`False` 表示跳过视频只跑考试链路
+- `video_watch_mode`
+  `"fast"`（默认）约百倍速，最快但观看时长远超真实耗时，容易被识别；
+  `"realtime"` 按真实时间 × `video_realtime_speed`（默认 2 倍）推进，慢但和真人看一样
+- `user_agent`
+  请求使用的浏览器 UA，建议换成你自己浏览器的（F12 → Console 输入 `navigator.userAgent`）
 - `discussion_helper_enabled`
-  是否启用讨论区辅助
+  是否启用讨论区辅助。默认用 AI 写原创回复；已经发过言的讨论会自动跳过
+  （本地记录在 `discussion_posted.json`，同时检查评论区里是否有自己的评论）
+- `discussion_copy_fallback_enabled`
+  AI 不可用时是否退回"照抄第一条评论"，默认 `False`（照抄容易被查重）
 - `exam_helper_enabled`
   是否处理考试节点
 - `exam_ai_helper_enabled`
@@ -166,6 +175,23 @@ python videoHelper.py
    新增读取 `/exam_room/cache_results?exam_id=...`（服务端已答记录），
    已答题目自动跳过，不会重复作答（考试每题只有一次机会），
    中断后重跑可以安全续答。
+
+5. **拿不准就不交**
+   单选题 AI 给出多个字母、给出不存在的选项、按选项原文匹配命中多个时，都不自动提交，
+   留到最后的"未成功答出"列表里人工处理。读取服务端已答记录失败时，整场考试不自动作答。
+
+## 稳定性说明
+
+- 课程接口返回 401 或被重定向到登录页时，脚本会立即停下并提示重新抓 cookie，不再空转。
+- 查询类请求遇到超时 / 429 / 5xx 会自动重试；作业提交、考试作答、交卷、发帖这类不能重复的请求
+  超时后**不重试**，避免多消耗作答机会或重复发帖。
+- 运行中按 Ctrl+C 可以随时停止。
+
+## 测试
+
+```bash
+python -m unittest discover -s tests
+```
 
 ## 搜索增强说明
 

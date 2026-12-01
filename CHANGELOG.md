@@ -1,5 +1,37 @@
 # 更新日志 / 优化说明
 
+## 2026-12-01 稳定性与安全性修复
+
+🔧 修复（会造成实际损失的问题）
+- 讨论区：重跑不再重复发帖（本地记录 `discussion_posted.json` + 检查评论区里是否已有自己的评论）；
+  默认改为 AI 写原创回复，照抄第一条评论改成可选（`discussion_copy_fallback_enabled`，默认关闭）
+- 考试：单选题 AI 给出多个字母时不再一起提交；选项原文匹配命中多个时不提交；AI 给出不存在的选项时不提交
+- 考试：读取服务端已答记录失败时不再当成"0 题已答"，整场考试停止自动作答，避免重复作答
+- 作业 / 考试：选项字母提取改严格，"A DNA复制" 不会再被解析成 A、D、N；单选给出多个字母时跳过
+- Ctrl+C 不再被裸 `except` 吞掉
+- `url_root` 末尾缺 `/` 时自动补上
+
+🛡 稳定性
+- 登录态失效（401 / 被重定向到登录页）时立即停下并提示，不再空转跑完所有视频
+- 重试策略：查询类请求对超时 / 429 / 5xx 重试；作业提交、考试作答、交卷、发帖超时后不重试
+- AI 接口：填到 `/v1` 时默认补成 OpenAI 兼容的 `/chat/completions`（MiniMax 域名除外）；AI 请求加重试；去掉 `<think>` 思考内容
+- `user_id` 改为解析 JSON，不再用正则截取
+- 考试页自动点击：span/div/p 只按完整文字匹配，避免命中整页容器后点错按钮
+- 所有请求复用 `requests.Session` 连接
+- 心跳被拒时打印警告；讨论发帖检查返回 JSON 里的错误
+
+⚙️ 新增配置
+- `video_watch_mode`（`"fast"` / `"realtime"`）、`video_realtime_speed`、`video_heartbeat_interval`
+- `user_agent`（默认更新为 Windows Chrome 142，建议换成自己浏览器的）
+- `discussion_ai_reply_enabled`、`discussion_copy_fallback_enabled`、`discussion_record_file`
+
+📦 其他
+- `requests` 从 2.26.0 升级到 `>=2.32.3`（旧版有已知安全漏洞），升级后需重新 `pip install -r requirements.txt`
+- 新增 `tests/test_parsers.py`（21 个解析函数单元测试）
+- AI 输出不再显示成"建议\n建议答案："；课程统计加上作业数量
+
+---
+
 > 基线版本：`Lykon661/yuketang`
 > 本版针对**雨课堂新版后端**做了系统性适配，并新增「作业自动作答」能力。
 

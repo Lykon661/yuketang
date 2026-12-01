@@ -155,3 +155,6 @@ test-results/
 *.bak
 *.orig
 *.rej
+
+# 本地运行记录
+discussion_posted.json

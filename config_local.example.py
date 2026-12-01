@@ -25,8 +25,8 @@ url_root = ""
 raw_cookie = ""
 
 # ===== AI 配置（OpenAI 兼容接口）=====
-# 注意要填完整 URL。填到 /v1 结尾会被拼成 MiniMax 路径，非 MiniMax 服务商会失败。
-# DeepSeek 示例：https://api.deepseek.com/v1/chat/completions
+# 填完整 URL 或只填到 /v1 都行：/v1 结尾会自动补成 /v1/chat/completions（MiniMax 域名补成它自己的路径）。
+# DeepSeek 示例：https://api.deepseek.com/v1
 study_helper_api_url = ""
 study_helper_api_key = ""
 study_helper_model = ""
@@ -34,3 +34,16 @@ study_helper_model = ""
 # ===== 可选覆盖 =====
 # 没有 Tavily 之类的搜索 API 时建议关闭
 # search_helper_enabled = False
+
+# ===== 视频刷课模式 =====
+# "fast"：约百倍速，最快，但观看时长远超真实耗时，容易被识别
+# "realtime"：按真实时间 × 倍速推进，慢，但和真人开倍速看一样
+# video_watch_mode = "realtime"
+# video_realtime_speed = 2.0
+
+# 建议换成你自己浏览器的 UA（F12 -> Console 输入 navigator.userAgent 回车）
+# user_agent = ""
+
+# ===== 讨论区 =====
+# 默认用 AI 写原创回复；AI 不可用时是否退回照抄第一条评论（容易被查重）
+# discussion_copy_fallback_enabled = False

@@ -26,14 +26,26 @@ sessionid = ""  # 需改成自己的
 university_id = ""  # 需改成自己的
 url_root = ""  # 按需修改域名 example:https://*****.yuketang.cn/
 raw_cookie = ""  # 可选：找不到上面三项时，把整条 Cookie 请求头粘到这里，脚本自动解析
-learning_rate = 50  # 每次心跳推进的秒数；服务端单次最多只认 50，改小更保守（更慢）
+learning_rate = 50  # fast 模式下每次心跳推进的秒数；服务端单次最多只认 50
 video_auto_watch_enabled = True
+# 视频刷课模式：
+#   "fast"     每 ~0.4 秒推进 learning_rate 秒，约百倍速。最快，但"计入时长"远超真实耗时，容易被服务端识别。
+#   "realtime" 按真实时间推进：每 video_heartbeat_interval 秒发一次心跳，推进 interval × video_realtime_speed 秒。
+#              和真人开倍速看一样慢，但观看时长与真实耗时一致。
+video_watch_mode = "fast"
+video_realtime_speed = 2.0  # realtime 模式的播放倍速（网页播放器最高 2 倍）
+video_heartbeat_interval = 5  # realtime 模式的心跳间隔（秒）
 request_timeout = 15
+# 请求使用的浏览器 UA，建议换成你自己浏览器的（F12 -> Console 输入 navigator.userAgent）
+user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
 
 # discussion helper config
 discussion_helper_enabled = True
 discussion_send_enabled = True
 discussion_debug_enabled = False
+discussion_ai_reply_enabled = True  # 用 AI 根据讨论题写原创回复（需要配置 AI）
+discussion_copy_fallback_enabled = False  # AI 不可用时是否退回"照抄第一条评论"（容易被查重，默认关闭）
+discussion_record_file = "discussion_posted.json"  # 本地记录已发过的讨论，重跑不会重复发
 discussion_fetch_path = "v/discussion/v2/unit/discussion/?date={date}&term=latest&classroom_id={classroom_id}&sku_id={sku_id}&leaf_id={discussion_id}&topic_type=4&channel=xt"
 discussion_comment_list_path = "v/discussion/v2/comment/list/{topic_id}/?_date={date}&term=latest&offset=0&limit=10&web=web"
 discussion_post_path = "v/discussion/v2/comment/?term=latest&uv_id={uv_id}"
@@ -80,6 +92,11 @@ try:
 except ImportError:
     pass
 
+# url_root 必须以 / 结尾，否则后面所有接口地址都会拼错
+url_root = str(url_root or "").strip()
+if url_root and not url_root.endswith("/"):
+    url_root += "/"
+
 # ---- 备用方案：整条 Cookie 请求头 → 自动解析出 csrftoken / sessionid / university_id ----
 # 用法：F12 -> Network(网络) -> 刷新页面 -> 点任意一个 yuketang.cn 的请求
 #       -> Headers(标头) -> Request Headers -> 找到 Cookie，复制它后面整串
@@ -107,7 +124,7 @@ if raw_cookie.strip():
         print("[配置提示] 如果列表里连 csrftoken / sessionid 都没有，说明你抓的那个请求不属于登录雨课堂的域，换个请求重新抓。")
 
 headers = {
-    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/87.0.4280.67 Safari/537.36',
+    'User-Agent': user_agent,
     'Content-Type': 'application/json',
     'Cookie': 'csrftoken=' + csrftoken + '; sessionid=' + sessionid + '; university_id=' + university_id + '; platform_id=3',
     'x-csrftoken': csrftoken,
@@ -125,6 +142,69 @@ leaf_type = {
     "recommend": 3,
     "discussion": 4
 }
+
+# 复用连接（keep-alive），比每次新建连接快
+http = requests.Session()
+
+# 当前登录用户的 user_id，启动时获取，用于判断讨论区里哪条评论是自己发的
+current_user_id = ""
+
+RETRYABLE_STATUS = (429, 500, 502, 503, 504)
+
+
+class LoginExpiredError(Exception):
+    """雨课堂登录态失效（cookie 过期）。遇到它要整体停下，而不是逐个节点空转。"""
+
+
+def check_login_response(url, response):
+    if not url_root or not str(url).startswith(url_root):
+        return
+    redirected_to_login = bool(response.history) and "login" in str(response.url).lower()
+    if response.status_code == 401 or redirected_to_login:
+        raise LoginExpiredError("雨课堂登录态已失效（HTTP " + str(response.status_code) + "），请重新登录并更新 cookie")
+
+
+def request_with_retry(method, url, retries=4, idempotent=None, **kwargs):
+    """带重试的请求封装。
+    - 连接失败（请求没发出去）：总是重试
+    - 读超时 / 429 / 5xx：只对幂等请求重试。作业提交、考试作答、发帖这类不能重复的请求，
+      超时后服务端可能已经处理过，重发会多消耗作答机会或重复发帖，所以直接报错。
+    - 课程域名下返回 401 或被重定向到登录页：抛 LoginExpiredError
+    """
+    if idempotent is None:
+        idempotent = method.upper() == "GET"
+    kwargs.setdefault("timeout", request_timeout)
+    last_error = None
+    for attempt in range(1, retries + 1):
+        wait = 2.0 * attempt
+        try:
+            response = http.request(method, url, **kwargs)
+        except requests.exceptions.ConnectTimeout as e:
+            last_error = e
+        except requests.exceptions.ReadTimeout as e:
+            if not idempotent:
+                raise
+            last_error = e
+        except requests.exceptions.ConnectionError as e:
+            if not idempotent:
+                raise
+            last_error = e
+        else:
+            retryable = response.status_code == 429 or (idempotent and response.status_code in RETRYABLE_STATUS)
+            if retryable and attempt < retries:
+                retry_after = response.headers.get("Retry-After", "")
+                if retry_after.isdigit():
+                    wait = min(float(retry_after), 60.0)
+                print("[网络] " + method + " 返回 " + str(response.status_code) + "（第 " + str(attempt) + "/" + str(retries) + " 次），" + str(int(wait)) + " 秒后重试：" + url[:80])
+                time.sleep(wait)
+                continue
+            check_login_response(url, response)
+            return response
+        if attempt >= retries:
+            break
+        print("[网络] " + method + " 请求失败（第 " + str(attempt) + "/" + str(retries) + " 次），" + str(int(wait)) + " 秒后重试：" + url[:80])
+        time.sleep(wait)
+    raise last_error
 
 
 
@@ -176,10 +256,13 @@ def build_study_helper_request_url():
 
     normalized_url = api_url.rstrip("/")
     lower_url = normalized_url.lower()
-    if lower_url.endswith("/v1/text/chatcompletion_v2"):
+    if lower_url.endswith("/chat/completions") or lower_url.endswith("/chatcompletion_v2"):
         return normalized_url
-    if lower_url.endswith("/v1"):
-        return normalized_url + "/text/chatcompletion_v2"
+    if re.search(r"/v\d+$", lower_url):
+        # 只填到 /v1 时自动补全：MiniMax 用自己的路径，其他服务商用 OpenAI 兼容路径
+        if "minimax" in urlparse(normalized_url).netloc.lower():
+            return normalized_url + "/text/chatcompletion_v2"
+        return normalized_url + "/chat/completions"
     return normalized_url
 
 
@@ -279,8 +362,10 @@ def search_latest_context(question_text):
         "include_answer": False,
         "include_raw_content": False
     }
-    response = requests.post(
-        url=search_helper_api_url,
+    response = request_with_retry(
+        "POST", search_helper_api_url,
+        retries=2,
+        idempotent=True,
         headers=build_search_helper_headers(),
         json=payload,
         timeout=max(request_timeout, 30)
@@ -343,22 +428,25 @@ def build_study_helper_messages(question_text, search_context=""):
     ]
 
 
-def call_study_helper_ai(question_text, search_context=""):
+def call_chat_completion(messages):
+    """调用 OpenAI 兼容的对话接口，返回去掉思考过程后的文本。"""
     if not study_helper_api_key.strip():
         raise Exception("study_helper_api_key 为空，请先在脚本顶部填入自己的 API Key")
 
     request_url = build_study_helper_request_url()
     payload = {
         "model": study_helper_model,
-        "messages": build_study_helper_messages(question_text, search_context),
+        "messages": messages,
         "temperature": study_helper_temperature
     }
     try:
-        response = requests.post(
-            url=request_url,
+        response = request_with_retry(
+            "POST", request_url,
+            retries=3,
+            idempotent=True,
             headers=build_study_helper_headers(),
             json=payload,
-            timeout=max(request_timeout, 30)
+            timeout=max(request_timeout, 60)
         )
     except requests.RequestException as e:
         raise Exception("AI 网络请求失败: " + str(e) + "；当前请求地址为 " + request_url)
@@ -368,24 +456,34 @@ def call_study_helper_ai(question_text, search_context=""):
     if not (200 <= response.status_code < 300):
         raise Exception("AI 请求失败: " + str(response.status_code) + " " + (response.text[:300] if response.text else ""))
 
-    payload = json.loads(response.text)
+    try:
+        payload = json.loads(response.text)
+    except Exception:
+        raise Exception("AI 返回的不是 JSON：" + response.text[:200] + "；请检查 study_helper_api_url 是否填对")
     choices = payload.get("choices", []) if isinstance(payload, dict) else []
     if not isinstance(choices, list) or len(choices) == 0:
-        raise Exception("AI 返回结果缺少 choices")
+        raise Exception("AI 返回结果缺少 choices：" + response.text[:200])
 
     message = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
     content = message.get("content", "") if isinstance(message, dict) else ""
-    content = str(content).strip()
-    content = content.replace("作答结果：", "建议答案：")
-    content = content.replace("答案：", "建议答案：")
-    content = content.replace("考点：", "\n考点：")
-    content = content.replace("解析：", "\n解析：")
-    content = content.replace("建议答案：", "\n建议答案：")
-    content = re.sub(r"\n{2,}", "\n", content).strip()
+    # 推理模型可能把思考过程放在 <think> 里，去掉它，避免从思考过程里误抽答案
+    content = re.sub(r"(?s)<think>.*?</think>", "", str(content or "")).strip()
     if not content:
         raise Exception("AI 返回内容为空")
-
     return content
+
+
+def normalize_ai_answer_text(content):
+    """统一 AI 输出格式：把"答案：/作答结果："统一成"建议答案："，并让各字段各占一行。"""
+    content = str(content or "").strip()
+    content = re.sub(r"(?:作答结果|建议答案|(?<!建议)答案)\s*[:：]\s*", "建议答案：", content)
+    content = re.sub(r"\s*(建议答案：|考点：|解析：)", r"\n\1", content)
+    return re.sub(r"\n{2,}", "\n", content).strip()
+
+
+def call_study_helper_ai(question_text, search_context=""):
+    content = call_chat_completion(build_study_helper_messages(question_text, search_context))
+    return normalize_ai_answer_text(content)
 
 
 def extract_ai_suggested_answer(result_text):
@@ -403,27 +501,36 @@ def normalize_option_label(label_text):
 
 
 def extract_answer_labels(answer_text):
+    """从 AI 的建议答案里提取选项字母。只认两种形式，宁可提不出也不乱提：
+    1) 整段只有字母（允许分隔符和"选/答案为"等字样），如 "ACD"、"A、C、D"、"选B"
+    2) 开头的一串字母，后面跟着非字母内容，如 "B（A项错误）" -> B，"ACD. 理由..." -> ACD
+    像 "A DNA复制" 这种，只取开头的 A，不会把 DNA 里的 D 也当成选项。"""
     answer_text = normalize_text(answer_text).upper()
     if not answer_text:
         return []
 
-    compact = re.sub(r"[\s,，、;/；]+", "", answer_text)
-    compact = compact.replace("选", "")
-    compact = compact.replace("项", "")
-    compact = compact.replace("答案", "")
-    compact = compact.replace("建议", "")
-    compact = compact.replace("为", "")
+    def dedupe(letters):
+        ordered = []
+        for letter in letters:
+            if letter not in ordered:
+                ordered.append(letter)
+        return ordered
 
+    compact = re.sub(r"[\s,，、;/；和及]+", "", answer_text)
+    for word in ("建议", "答案", "选项", "选", "项", "为", "是"):
+        compact = compact.replace(word, "")
+    compact = compact.strip(".。")
     if re.fullmatch(r"[A-Z]+", compact):
-        return list(compact)
+        return dedupe(compact)
 
-    label_matches = re.findall(r"[A-Z]", answer_text)
-    if label_matches:
-        ordered_labels = []
-        for label in label_matches:
-            if label not in ordered_labels:
-                ordered_labels.append(label)
-        return ordered_labels
+    body = re.sub(r"^(?:(?:建议)?答案|选项?)?\s*(?:为|是)?\s*", "", answer_text)
+    # "A、C、D 理由..." 这种用分隔符隔开的单个字母
+    matched = re.match(r"^([A-Z](?:[\s,，、和及]+[A-Z](?![A-Z0-9]))*)(?![A-Z0-9])", body)
+    if not matched:
+        # "ACD. 理由..." 这种连写的字母
+        matched = re.match(r"^([A-Z]+)(?![A-Z0-9])", body)
+    if matched:
+        return dedupe(re.findall(r"[A-Z]", matched.group(1)))
     return []
 
 
@@ -877,7 +984,10 @@ def try_click_text_in_context(target, text, selectors):
             pass
 
     for selector in selectors:
-        for pattern in (exact_pattern, fuzzy_pattern):
+        # span/div/p 这类容器用模糊匹配会命中最外层的整页容器，然后在页面中心点错东西，
+        # 所以它们只按"文字完全相同"匹配；真正的按钮/链接才允许模糊匹配
+        patterns = (exact_pattern,) if selector in ("span", "div", "p") else (exact_pattern, fuzzy_pattern)
+        for pattern in patterns:
             try:
                 locator = target.locator(selector).filter(has_text=pattern)
                 if locator.count() > 0:
@@ -989,7 +1099,7 @@ def resolve_exam_context_by_browser(exam_item, course):
     exam_page_url = build_exam_page_url(course["course_sign"], course["classroom_id"], exam_item["id"])
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=exam_browser_headless)
-        context = browser.new_context()
+        context = browser.new_context(user_agent=user_agent)
         try:
             cookies = build_course_browser_cookies()
             if cookies:
@@ -1142,10 +1252,9 @@ def try_fetch_exam_show_paper_payload(exam_context):
     exam_base_url = exam_context["base_url"]
     access_token = exam_context["access_token"]
     fetch_url = build_exam_system_show_paper_url(exam_base_url, exam_id)
-    response = requests.get(
-        url=fetch_url,
-        headers=build_exam_system_headers(exam_base_url, exam_id, access_token),
-        timeout=request_timeout
+    response = request_with_retry(
+        "GET", fetch_url,
+        headers=build_exam_system_headers(exam_base_url, exam_id, access_token)
     )
     try:
         payload = json.loads(response.text)
@@ -1177,19 +1286,17 @@ def fetch_exam_show_paper(exam_context):
         build_exam_system_cover_url(exam_base_url, exam_id)
     ]
     for warmup_url in warmup_urls:
-        warmup_response = requests.get(
-            url=warmup_url,
-            headers=build_exam_system_headers(exam_base_url, exam_id, access_token),
-            timeout=request_timeout
+        warmup_response = request_with_retry(
+            "GET", warmup_url,
+            headers=build_exam_system_headers(exam_base_url, exam_id, access_token)
         )
         if exam_fetch_debug_enabled:
             print("exam system warmup status: " + str(warmup_response.status_code) + " -> " + warmup_url)
 
     fetch_url = build_exam_system_show_paper_url(exam_base_url, exam_id)
-    response = requests.get(
-        url=fetch_url,
-        headers=build_exam_system_headers(exam_base_url, exam_id, access_token),
-        timeout=request_timeout
+    response = request_with_retry(
+        "GET", fetch_url,
+        headers=build_exam_system_headers(exam_base_url, exam_id, access_token)
     )
     try:
         payload = json.loads(response.text)
@@ -1218,7 +1325,8 @@ def extract_problem_id(problem):
 
 
 def fetch_exam_answered_results(exam_context):
-    """读取考试当前的已答记录（cache_results），返回 [{problem_id, result, time}, ...]。"""
+    """读取考试当前的已答记录（cache_results），返回 [{problem_id, result, time}, ...]。
+    读取失败时直接抛异常：如果当成"0 题已答"，已经答过的题会被重新作答。"""
     exam_id = exam_context["exam_id"]
     fetch_url = exam_context["base_url"].rstrip("/") + "/exam_room/cache_results?exam_id=" + str(exam_id)
     response = request_with_retry(
@@ -1228,10 +1336,17 @@ def fetch_exam_answered_results(exam_context):
     try:
         payload = json.loads(response.text)
     except Exception:
-        return []
+        raise Exception("读取已答记录失败：返回的不是 JSON（HTTP " + str(response.status_code) + "）")
     if not isinstance(payload, dict) or payload.get("errcode") not in (None, 0):
+        errcode = payload.get("errcode") if isinstance(payload, dict) else None
+        errmsg = payload.get("errmsg", "") if isinstance(payload, dict) else ""
+        raise Exception("读取已答记录失败：errcode " + str(errcode) + " " + str(errmsg))
+    results = (payload.get("data") or {}).get("results")
+    if results is None:
         return []
-    return ((payload.get("data") or {}).get("results")) or []
+    if not isinstance(results, list):
+        raise Exception("读取已答记录失败：results 格式异常")
+    return results
 
 
 def submit_exam_paper(exam_context):
@@ -1260,6 +1375,7 @@ def submit_exam_paper(exam_context):
     submit_url = exam_base_url.rstrip("/") + "/exam_room/submit_paper"
     response = request_with_retry(
         "POST", submit_url,
+        idempotent=False,
         headers=build_exam_system_headers(exam_base_url, exam_id, access_token),
         json=payload
     )
@@ -1415,13 +1531,16 @@ def submit_exam_problem_answer(exam_context, problem, matched_options, answered_
             }
         ]
     }
-    response = requests.post(
-        url=build_exam_system_answer_url(exam_base_url),
+    response = request_with_retry(
+        "POST", build_exam_system_answer_url(exam_base_url),
+        idempotent=False,
         headers=build_exam_system_headers(exam_base_url, exam_id, access_token),
-        json=payload,
-        timeout=request_timeout
+        json=payload
     )
-    response_payload = json.loads(response.text)
+    try:
+        response_payload = json.loads(response.text)
+    except Exception:
+        raise Exception("answer_problem 返回的不是 JSON（HTTP " + str(response.status_code) + "）：" + response.text[:200])
     if exam_fetch_debug_enabled:
         print("answer submit status: " + str(response.status_code) + " -> " + build_exam_system_answer_url(exam_base_url))
     if not isinstance(response_payload, dict):
@@ -1431,10 +1550,39 @@ def submit_exam_problem_answer(exam_context, problem, matched_options, answered_
     return payload, response_payload
 
 
+def detect_problem_kind(problem):
+    """识别题型，返回 "single" / "multiple" / "judge"，认不出返回 None。
+    兼容数字编码（与作业接口一致：1 单选、2 多选、3 投票、6 判断）、英文类型名和中文题型名。"""
+    if not isinstance(problem, dict):
+        return None
+    candidates = [problem]
+    if isinstance(problem.get("content"), dict):
+        candidates.append(problem["content"])
+    type_keys = (
+        "ProblemType", "problem_type", "Type", "type", "TypeText", "type_text",
+        "problem_type_name", "problem_type_text", "question_type", "display_type"
+    )
+    for node in candidates:
+        for key in type_keys:
+            value = node.get(key)
+            if value in (None, "") or isinstance(value, (dict, list, bool)):
+                continue
+            text = normalize_text(value).lower()
+            if text == "1" or "single" in text or "单选" in text:
+                return "single"
+            if text in ("2", "3") or "multiple" in text or "多选" in text or "投票" in text or "vote" in text or "polling" in text:
+                return "multiple"
+            if text == "6" or "judge" in text or "判断" in text or "truefalse" in text:
+                return "judge"
+    return None
+
+
 def match_answer_to_options(problem, suggested_answer):
+    """把 AI 建议答案匹配到选项。考试每题只有一次机会，所以拿不准就返回 []（交给人工），不猜。"""
     options = extract_problem_options(problem)
     if not suggested_answer or not options:
         return []
+    kind = detect_problem_kind(problem)
 
     # 判断题专用分支：选项是 true/false，直接按语义判断，比字面匹配可靠
     submit_values = {str(option_item.get("submit_value")).lower() for option_item in options}
@@ -1453,22 +1601,36 @@ def match_answer_to_options(problem, suggested_answer):
             option_map[normalized_label] = option_item
 
     matched_options = []
-    for label in extract_answer_labels(suggested_answer):
+    labels = extract_answer_labels(suggested_answer)
+    for label in labels:
         option_item = option_map.get(label)
-        if option_item and option_item not in matched_options:
+        if not option_item:
+            # AI 给了不存在的选项字母，说明它没读对题，整题交给人工
+            return []
+        if option_item not in matched_options:
             matched_options.append(option_item)
 
     if matched_options:
+        if kind == "single" and len(matched_options) > 1:
+            print("[注意] 单选题 AI 给出了多个选项 " + "".join(labels) + "，不自动提交")
+            return []
         return matched_options
 
+    # 按选项原文匹配：只在恰好命中一个选项时采用，并且多选题不走这条路
+    if kind == "multiple":
+        return []
     answer_text = normalize_text(suggested_answer)
     for option_item in options:
         option_text = normalize_text(option_item["text"])
+        if len(option_text) < 2:
+            continue
         if answer_text == option_text or answer_text in option_text or option_text in answer_text:
             matched_options.append(option_item)
 
-    if matched_options:
+    if len(matched_options) == 1:
         return matched_options
+    if len(matched_options) > 1:
+        return []
 
     if answer_text in ("对", "正确", "是"):
         keywords = ("对", "正确", "是")
@@ -1482,7 +1644,7 @@ def match_answer_to_options(problem, suggested_answer):
         if keywords and any(keyword in option_text for keyword in keywords):
             matched_options.append(option_item)
 
-    return matched_options
+    return matched_options if len(matched_options) == 1 else []
 
 
 def format_exam_problem(problem, index):
@@ -1531,7 +1693,11 @@ def run_exam_ai_helper_for_exam(exam_item, course):
 
     # 先读服务端已答记录，避免重复作答（考试每题只有一次机会）
     answered_problem_ids = []
-    for record in fetch_exam_answered_results(exam_context):
+    try:
+        answered_records = fetch_exam_answered_results(exam_context)
+    except Exception as e:
+        raise Exception("拿不到服务端已答记录，为避免重复作答，本场考试不自动答题：" + str(e))
+    for record in answered_records:
         try:
             answered_problem_ids.append(int(record.get("problem_id")))
         except Exception:
@@ -1610,28 +1776,35 @@ def run_exam_ai_helper_for_exam(exam_item, course):
                 print("交卷失败：" + str(exc))
 
 
-def fetch_discussion_topic_id(classroom_id, discussion_item, sku_id):
+def fetch_discussion_topic(classroom_id, discussion_item, sku_id):
+    """返回 (topic_id, 讨论题文本)。"""
     fetch_url = build_discussion_fetch_url(classroom_id, discussion_item["id"], sku_id)
-    response = requests.get(url=fetch_url, headers=build_discussion_headers(discussion_item), timeout=request_timeout)
+    response = request_with_retry("GET", fetch_url, headers=build_discussion_headers(discussion_item))
     payload = json.loads(response.text)
     if discussion_debug_enabled:
         print("discussion fetch status: " + str(response.status_code) + " -> " + fetch_url)
 
     topic_id = None
+    topic_text = ""
     if isinstance(payload, dict):
         data = payload.get("data", {})
         if isinstance(data, dict):
             content = data.get("content", {})
             if isinstance(content, dict):
                 topic_id = content.get("topic_id") or content.get("id")
+                topic_text = extract_text(content.get("text") or content.get("content") or "")
             if topic_id is None:
                 topic_id = data.get("topic_id") or data.get("id")
+            if not topic_text:
+                topic_text = extract_first_text_by_keys(data, ("text", "title", "content"))
     if topic_id is None:
         if isinstance(payload, dict):
             print("discussion fetch keys: " + str(list(payload.keys())[:20]))
         raise Exception("cannot find topic_id in discussion response")
 
-    return topic_id
+    if not topic_text:
+        topic_text = str(discussion_item.get("name") or "")
+    return topic_id, topic_text
 
 
 def extract_comment_text(comment):
@@ -1648,17 +1821,10 @@ def extract_comment_text(comment):
     return None
 
 
-def fetch_first_discussion_comment(discussion_item, topic_id):
-    response = requests.get(
-        url=build_discussion_comment_list_url(topic_id),
-        headers=build_discussion_headers(discussion_item),
-        timeout=request_timeout
-    )
-    payload = json.loads(response.text)
-    if discussion_debug_enabled:
-        print("discussion comment fetch status: " + str(response.status_code))
-
+def iter_discussion_comments(payload):
     data = payload.get("data", {}) if isinstance(payload, dict) else {}
+    if not isinstance(data, dict):
+        return
     for list_key in ("new_comment_list", "good_comment_list"):
         comment_list = data.get(list_key, {})
         if not isinstance(comment_list, dict):
@@ -1667,11 +1833,107 @@ def fetch_first_discussion_comment(discussion_item, topic_id):
         if not isinstance(results, list):
             continue
         for comment in results:
-            text = extract_comment_text(comment)
-            if text:
-                return text
+            if isinstance(comment, dict):
+                yield comment
 
-    raise Exception("cannot find first comment in comment list response")
+
+def comment_author_ids(comment):
+    ids = set()
+    for key in ("user_id", "uid", "userId", "author_id"):
+        value = comment.get(key)
+        if value not in (None, "") and not isinstance(value, (dict, list)):
+            ids.add(str(value))
+    for key in ("user", "author", "user_info"):
+        node = comment.get(key)
+        if isinstance(node, dict):
+            for sub_key in ("user_id", "uid", "id", "userId"):
+                value = node.get(sub_key)
+                if value not in (None, "") and not isinstance(value, (dict, list)):
+                    ids.add(str(value))
+    return ids
+
+
+def fetch_discussion_comments(discussion_item, topic_id):
+    """返回 (评论文本列表, 我是否已经评论过)。"""
+    response = request_with_retry(
+        "GET", build_discussion_comment_list_url(topic_id),
+        headers=build_discussion_headers(discussion_item)
+    )
+    payload = json.loads(response.text)
+    if discussion_debug_enabled:
+        print("discussion comment fetch status: " + str(response.status_code))
+
+    texts = []
+    already_commented = False
+    for comment in iter_discussion_comments(payload):
+        if current_user_id and str(current_user_id) in comment_author_ids(comment):
+            already_commented = True
+        text = extract_comment_text(comment)
+        if text and text not in texts:
+            texts.append(text)
+    return texts, already_commented
+
+
+def get_discussion_record_path():
+    import os
+    if os.path.isabs(discussion_record_file):
+        return discussion_record_file
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), discussion_record_file)
+
+
+def load_discussion_records():
+    try:
+        with open(get_discussion_record_path(), "r", encoding="utf-8") as fp:
+            records = json.load(fp)
+        return records if isinstance(records, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        print("[提示] 读取讨论记录文件失败，按空记录处理：" + str(e))
+        return {}
+
+
+def save_discussion_record(topic_id, discussion_name):
+    records = load_discussion_records()
+    records[str(topic_id)] = {
+        "name": str(discussion_name),
+        "time": time.strftime("%Y-%m-%d %H:%M:%S")
+    }
+    try:
+        with open(get_discussion_record_path(), "w", encoding="utf-8") as fp:
+            json.dump(records, fp, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print("[提示] 写入讨论记录文件失败（下次可能重复发帖）：" + str(e))
+
+
+def is_study_helper_configured():
+    return bool(
+        study_helper_enabled
+        and str(study_helper_api_key).strip()
+        and str(study_helper_api_url).strip()
+    )
+
+
+def generate_discussion_reply(topic_text, sample_comments):
+    reference = ""
+    if sample_comments:
+        reference = "\n\n其他同学的部分回复（仅供了解讨论方向，禁止照抄或改写其中句子）：\n" + "\n".join(
+            "- " + text[:150] for text in sample_comments[:3]
+        )
+    messages = [
+        {
+            "role": "system",
+            "content": "你在帮一名大学生写课程讨论区的回复。回复要有自己的观点，语言自然，不要分点列表，不要复述题目。"
+        },
+        {
+            "role": "user",
+            "content": "讨论题：\n" + topic_text[:800] + reference + "\n\n请直接输出一段 80~150 字的回复正文，不要加任何前缀。"
+        }
+    ]
+    reply = normalize_text(call_chat_completion(messages)).strip("\"“”")
+    if len(reply) < 10:
+        raise Exception("AI 生成的回复过短：" + reply)
+    return reply[:500]
 
 
 def post_discussion_v2_comment(discussion_item, content, topic_id):
@@ -1686,12 +1948,25 @@ def post_discussion_v2_comment(discussion_item, content, topic_id):
         "anchor": 0
     }
     post_url = build_discussion_post_url()
-    response = requests.post(url=post_url, headers=build_discussion_headers(discussion_item), json=payload, timeout=request_timeout)
+    response = request_with_retry(
+        "POST", post_url,
+        idempotent=False,
+        headers=build_discussion_headers(discussion_item),
+        json=payload
+    )
     if discussion_debug_enabled:
         print("discussion send status: " + str(response.status_code) + " -> " + post_url)
-    if 200 <= response.status_code < 300:
-        return True, "ok"
-    return False, str(response.status_code) + " " + (response.text[:240] if response.text else "")
+    if not (200 <= response.status_code < 300):
+        return False, str(response.status_code) + " " + (response.text[:240] if response.text else "")
+    # HTTP 200 不代表成功，接口可能在 JSON 里返回错误
+    try:
+        body = json.loads(response.text)
+    except Exception:
+        body = None
+    if isinstance(body, dict):
+        if body.get("success") is False or body.get("errcode") not in (None, 0) or body.get("code") not in (None, 0):
+            return False, response.text[:240]
+    return True, "ok"
 
 
 # ==================== 作业(Homework) 自动识别 + AI 作答 + 提交 ====================
@@ -1833,7 +2108,8 @@ def build_homework_answer(problem_type, options, ai_result):
             return [valid_keys[0]]
         return None
     if problem_type == 1:
-        return [labels[0]]
+        # 单选题 AI 给了多个字母，说明它自己拿不准，宁可跳过也不乱交
+        return [labels[0]] if len(labels) == 1 else None
     if problem_type in (2, 3):
         return labels
     return None
@@ -1846,7 +2122,7 @@ def submit_homework_problem(classroom_id, problem_id, answer_list):
         "problem_id": int(problem_id),
         "answer": answer_list
     }
-    resp = request_with_retry("POST", url, headers=headers, json=payload)
+    resp = request_with_retry("POST", url, idempotent=False, headers=headers, json=payload)
     try:
         return json.loads(resp.text)
     except Exception:
@@ -1901,6 +2177,8 @@ def one_homework_helper(homework_item, course):
                 print("  提交成功")
             else:
                 print("  提交失败: " + str(response)[:240])
+        except LoginExpiredError:
+            raise
         except Exception as exc:
             print("  第" + str(index) + "题处理失败: " + exc.__class__.__name__ + " " + str(exc))
         time.sleep(1)
@@ -1926,7 +2204,8 @@ def get_course_learning_items(course_name, classroom_id, course_sign):
         video_count = len([i for i in learning_items if i["leaf_type"] == leaf_type["video"]])
         discussion_count = len([i for i in learning_items if i["leaf_type"] == leaf_type["discussion"]])
         exam_count = len([i for i in learning_items if i["leaf_type"] == leaf_type["exam"]])
-        print(course_name + " has " + str(video_count) + " videos, " + str(discussion_count) + " discussions and " + str(exam_count) + " exams")
+        homework_count = len([i for i in learning_items if i["leaf_type"] == leaf_type["homework"]])
+        print(course_name + "：视频 " + str(video_count) + " 个，讨论 " + str(discussion_count) + " 个，作业 " + str(homework_count) + " 个，考试 " + str(exam_count) + " 个")
         return learning_items
     except Exception:
         print("fail while getting chapter data!!! please re-run this program!")
@@ -1937,31 +2216,68 @@ def one_discussion_helper(discussion_item, classroomid, sku_id):
     discussion_name = discussion_item["name"]
     print("discussion node: " + str(discussion_name))
     try:
-        topic_id = fetch_discussion_topic_id(classroomid, discussion_item, sku_id)
+        topic_id, topic_text = fetch_discussion_topic(classroomid, discussion_item, sku_id)
+    except LoginExpiredError:
+        raise
     except Exception as e:
         print("discussion fetch failed: " + str(e))
         return 0
 
-    try:
-        discussion_text = fetch_first_discussion_comment(discussion_item, topic_id)
-    except Exception:
-        print("评论抓取失败")
+    # 1) 本地记录：这台电脑上发过的讨论不再发
+    if str(topic_id) in load_discussion_records():
+        print("本地记录显示已在该讨论发过言，跳过")
         return 0
 
-    clipped = copy_to_clipboard(discussion_text)
-    preview = discussion_text[:80] + ("..." if len(discussion_text) > 80 else "")
-    print("first comment preview: " + preview)
-    if clipped:
-        print("first comment copied to clipboard.")
-    else:
-        print("failed to copy clipboard, please copy preview text manually.")
+    try:
+        comment_texts, already_commented = fetch_discussion_comments(discussion_item, topic_id)
+    except LoginExpiredError:
+        raise
+    except Exception as e:
+        print("评论抓取失败，为避免重复发帖，跳过该讨论：" + str(e))
+        return 0
+
+    # 2) 服务端评论列表里已经有自己的评论
+    if already_commented:
+        print("评论区里已经有你的发言，跳过")
+        save_discussion_record(topic_id, discussion_name)
+        return 0
+
+    reply_text = ""
+    if discussion_ai_reply_enabled and is_study_helper_configured():
+        try:
+            reply_text = generate_discussion_reply(topic_text, comment_texts)
+            print("AI 生成的回复：" + reply_text[:80] + ("..." if len(reply_text) > 80 else ""))
+        except Exception as e:
+            print("AI 生成讨论回复失败：" + str(e))
+
+    if not reply_text:
+        if not discussion_copy_fallback_enabled:
+            print("没有可用的原创回复（AI 未配置或失败），且未开启 discussion_copy_fallback_enabled，跳过该讨论")
+            return 0
+        if not comment_texts:
+            print("评论区为空，没有可参考的评论，跳过")
+            return 0
+        reply_text = comment_texts[0]
+        print("[注意] 照抄第一条评论（容易被查重）：" + reply_text[:80] + ("..." if len(reply_text) > 80 else ""))
+
+    if copy_to_clipboard(reply_text):
+        print("回复内容已复制到剪贴板。")
 
     if not discussion_send_enabled:
         print("discussion_send_enabled=False, skip sending.")
         return 0
 
-    ok, message = post_discussion_v2_comment(discussion_item, discussion_text, topic_id)
+    try:
+        ok, message = post_discussion_v2_comment(discussion_item, reply_text, topic_id)
+    except LoginExpiredError:
+        raise
+    except Exception as e:
+        # 发送超时时服务端可能已经收到，宁可漏发也不重复发，所以也记一笔
+        print("discussion send error（可能已发送，已记录以防重复）：" + str(e))
+        save_discussion_record(topic_id, discussion_name)
+        return 0
     if ok:
+        save_discussion_record(topic_id, discussion_name)
         print("discussion sent successfully.")
         return 1
 
@@ -1986,6 +2302,8 @@ def run_course(course, user_id):
                 one_homework_helper(item, course)
             elif item["leaf_type"] == leaf_type["homework"]:
                 print("skip homework helper: " + str(item["name"]))
+        except LoginExpiredError:
+            raise
         except Exception as e:
             # 单个节点失败（网络抖动、页面结构变化等）不应中断整门课
             print("[跳过] " + str(item.get("name")) + " 处理失败：" + e.__class__.__name__ + " " + str(e))
@@ -2006,27 +2324,27 @@ def run_course(course, user_id):
         if exam_ai_ready:
             try:
                 run_exam_ai_helper_for_exam(exam_item, course)
+            except LoginExpiredError:
+                raise
             except Exception as e:
                 print("exam ai helper failed: " + str(e))
 
 
-def request_with_retry(method, url, retries=4, **kwargs):
-    """带重试的请求封装：应对瞬时网络超时，避免一次抖动就把整门课的进度全丢掉。"""
-    last_error = None
-    for attempt in range(1, retries + 1):
-        try:
-            kwargs.setdefault("timeout", request_timeout)
-            return requests.request(method, url, **kwargs)
-        except (requests.exceptions.ConnectTimeout,
-                requests.exceptions.ReadTimeout,
-                requests.exceptions.ConnectionError) as e:
-            last_error = e
-            if attempt >= retries:
-                break
-            wait = 2.0 * attempt
-            print("[网络] " + method + " 请求超时（第 " + str(attempt) + "/" + str(retries) + " 次），" + str(int(wait)) + " 秒后重试：" + url[:80])
-            time.sleep(wait)
-    raise last_error
+def read_video_progress_node(progress_response, video_id):
+    """从进度接口响应里取出该视频的进度节点，取不到返回 None。"""
+    try:
+        payload = json.loads(progress_response.text)
+        node = (payload.get("data") or {}).get(str(video_id))
+        return node if isinstance(node, dict) else None
+    except Exception:
+        return None
+
+
+def is_video_completed(progress_response, node):
+    if node is not None:
+        return str(node.get("completed") or 0) == "1"
+    matched = re.search(r'"completed":\s*(\d+)', progress_response.text or "")
+    return bool(matched) and matched.group(1) == "1"
 
 
 def one_video_watcher(video_id, video_name, cid, user_id, classroomid, skuid):
@@ -2034,20 +2352,15 @@ def one_video_watcher(video_id, video_name, cid, user_id, classroomid, skuid):
     classroomid = str(classroomid)
     url = url_root + "video-log/heartbeat/"
     get_url = url_root + "video-log/get_video_watch_progress/?cid=" + str(
-        cid) + "&user_id=" + user_id + "&classroom_id=" + classroomid + "&video_type=video&vtype=rate&video_id=" + str(
-        video_id) + "&snapshot=1&term=latest&uv_id=" + university_id + ""
+        cid) + "&user_id=" + str(user_id) + "&classroom_id=" + classroomid + "&video_type=video&vtype=rate&video_id=" + str(
+        video_id) + "&snapshot=1&term=latest&uv_id=" + str(university_id)
     progress = request_with_retry("GET", get_url, headers=headers)
-    if_completed = '0'
-    try:
-        if_completed = re.search(r'"completed":(.+?),', progress.text).group(1)
-    except:
-        pass
-    if if_completed == '1':
+    node = read_video_progress_node(progress, video_id)
+    if is_video_completed(progress, node):
         print(video_name + "已经学习完毕，跳过")
         return 1
-    else:
-        print(video_name + "，尚未学习，现在开始自动学习")
-        time.sleep(2)
+    print(video_name + "，尚未学习，现在开始自动学习")
+    time.sleep(2)
 
     # 默认为0（即还没开始看）
     video_frame = 0
@@ -2055,20 +2368,21 @@ def one_video_watcher(video_id, video_name, cid, user_id, classroomid, skuid):
     completed = 0
     video_length = 4976.5  # 兜底值，正常情况下会从进度接口读到真实时长
     # 获取实际值（观看时长和完成率）
-    try:
-        res_rate = json.loads(progress.text)
-        tmp_rate = res_rate["data"][video_id]["rate"]
-        if tmp_rate is None:
+    if node is not None:
+        if node.get("rate") is None:
+            print("[跳过] 服务端没有返回该视频的进度（rate=None），video_id=" + video_id)
             return 0
-        val = tmp_rate
-        _node = res_rate["data"][video_id]
-        completed = _node.get("completed") or 0
-        # 注意：last_point 是「上报过的最远位置」，watch_length 才是「实际计入的时长」。
-        # cp 必须以 last_point 为基准往上加，否则永远追不上自己上报过的位置，会死锁。
-        video_frame = max(float(_node.get("watch_length") or 0), float(_node.get("last_point") or 0))
-        video_length = _node.get("video_length") or video_length
-    except Exception as e:
-        print("[提示] 读不到该视频的历史进度（video_id=" + str(video_id) + "），按 0 处理：" + e.__class__.__name__ + " " + str(e))
+        try:
+            val = float(node.get("rate") or 0)
+            completed = node.get("completed") or 0
+            # 注意：last_point 是「上报过的最远位置」，watch_length 才是「实际计入的时长」。
+            # cp 必须以 last_point 为基准往上加，否则永远追不上自己上报过的位置，会死锁。
+            video_frame = max(float(node.get("watch_length") or 0), float(node.get("last_point") or 0))
+            video_length = float(node.get("video_length") or video_length)
+        except Exception as e:
+            print("[提示] 进度数据格式异常（video_id=" + video_id + "），按 0 处理：" + e.__class__.__name__ + " " + str(e))
+    else:
+        print("[提示] 读不到该视频的历史进度（video_id=" + video_id + "），按 0 处理")
 
     # 新版雨课堂后端心跳规则（实测）：
     #   1) et 必须是 "heartbeat"，旧版的 "loadeddata" 不再记账
@@ -2076,11 +2390,25 @@ def one_video_watcher(video_id, video_name, cid, user_id, classroomid, skuid):
     #   3) tp 用真实播放器上报的 2.7
     #   4) cp 最多只能比视频时长多 9 秒，再多就报 "cp 10 seconds longer"
     #   5) 服务端 completed=1 时即算完成，此时 rate 可能只有 0.94x，不能只看 rate
-    step = max(int(learning_rate), 1)
+    realtime = str(video_watch_mode).strip().lower() == "realtime"
+    if realtime:
+        speed = min(max(float(video_realtime_speed), 0.5), 2.0)
+        if speed == int(speed):
+            speed = int(speed)
+        interval = max(float(video_heartbeat_interval), 1.0)
+        step = min(interval * speed, 50.0)
+        remaining_seconds = max(float(video_length) - float(video_frame), 0) / speed
+        print("[慢速模式] " + str(speed) + " 倍速，预计还需约 " + str(int(remaining_seconds // 60) + 1) + " 分钟")
+    else:
+        speed = 2
+        interval = 0.4
+        step = max(min(int(learning_rate), 50), 1)
     max_rounds = int(float(video_length) / step) + 40
     rounds = 0
+    play_session = video_id + "_" + ''.join(random.sample('zyxwvutsrqponmlkjihgfedcba1234567890', 4))
     while not completed and float(val) <= 0.95 and rounds < max_rounds:
         rounds += 1
+        beat_started = time.time()
         video_frame = min(float(video_frame) + step, float(video_length) + 9)
         heart_data = {
             "i": 5,
@@ -2091,7 +2419,7 @@ def one_video_watcher(video_id, video_name, cid, user_id, classroomid, skuid):
             "cp": round(float(video_frame), 1),
             "fp": 0,
             "tp": 2.7,
-            "sp": 2,
+            "sp": speed,
             "ts": str(int(round(time.time() * 1000))),
             "u": int(user_id),
             "uip": "",
@@ -2101,34 +2429,42 @@ def one_video_watcher(video_id, video_name, cid, user_id, classroomid, skuid):
             "classroomid": classroomid,
             "cc": video_id,
             "d": video_length,
-            "pg": video_id + "_" + ''.join(random.sample('zyxwvutsrqponmlkjihgfedcba1234567890', 4)),
+            "pg": play_session,
             "sq": 1,
             "t": "video"
         }
         data = {"heart_data": [heart_data]}
-        r = request_with_retry("POST", url, headers=headers, json=data)
-        try:
-            delay_time = re.search(r'Expected available in(.+?)second.', r.text).group(1).strip()
+        r = request_with_retry("POST", url, idempotent=True, headers=headers, json=data)
+        throttled = re.search(r"Expected available in(.+?)second", r.text or "")
+        if throttled:
+            try:
+                delay_time = float(throttled.group(1).strip())
+            except ValueError:
+                delay_time = 5.0
             print("由于网络阻塞，万恶的雨课堂，要阻塞" + str(delay_time) + "秒")
-            time.sleep(float(delay_time) + 0.5)
+            time.sleep(delay_time + 0.5)
             print("恢复工作啦～～")
-            r = request_with_retry("POST", url, headers=headers, json=data)
-        except:
-            pass
+            r = request_with_retry("POST", url, idempotent=True, headers=headers, json=data)
+        if not (200 <= r.status_code < 300):
+            print("[警告] 心跳被拒绝：HTTP " + str(r.status_code) + " " + (r.text or "")[:120])
         try:
             progress = request_with_retry("GET", get_url, headers=headers)
-            res_rate = json.loads(progress.text)
-            node = res_rate["data"][video_id]
-            tmp_rate = node["rate"]
-            if tmp_rate is None:
+            node = read_video_progress_node(progress, video_id)
+            if node is None:
+                raise Exception("进度接口里没有该视频")
+            if node.get("rate") is None:
+                print("[跳过] 服务端不再返回该视频的进度（rate=None）")
                 return 0
-            val = str(tmp_rate)
+            val = float(node.get("rate") or 0)
             completed = node.get("completed") or 0
             video_frame = max(float(node.get("watch_length") or 0), float(node.get("last_point") or 0))
-            print("学习进度为：\t" + str(round(float(val) * 100, 2)) + "%/100%" + ("（已完成）" if completed else ""))
+            print("学习进度为：\t" + str(round(val * 100, 2)) + "%/100%" + ("（已完成）" if completed else ""))
+        except LoginExpiredError:
+            raise
         except Exception as e:
-            print("[提示] 心跳后仍读不到进度（video_id=" + str(video_id) + "）：" + e.__class__.__name__ + " " + str(e))
-        time.sleep(0.4)
+            print("[提示] 心跳后仍读不到进度（video_id=" + video_id + "）：" + e.__class__.__name__ + " " + str(e))
+        # 按设定间隔发心跳（扣掉请求本身花掉的时间）
+        time.sleep(max(interval - (time.time() - beat_started), 0.1))
     if not completed and float(val) <= 0.95:
         print("[警告] " + video_name + " 未能刷到完成状态，当前 " + str(round(float(val) * 100, 2)) + "%，已达最大尝试次数")
         return 0
@@ -2139,11 +2475,24 @@ def one_video_watcher(video_id, video_name, cid, user_id, classroomid, skuid):
 def fetch_user_id():
     user_id_url = url_root + "edu_admin/check_user_session/"
     id_response = request_with_retry("GET", user_id_url, headers=headers)
+    user_id = None
     try:
-        return re.search(r'"user_id":(.+?)}', id_response.text).group(1).strip()
+        payload = json.loads(id_response.text)
+        for value in collect_values_by_keys(payload, ("user_id",), limit=5):
+            if isinstance(value, (int, str)) and str(value).strip().isdigit():
+                user_id = str(value).strip()
+                break
     except Exception:
-        print("也许是网路问题，获取不了user_id,请试着重新运行")
-        raise Exception("也许是网路问题，获取不了user_id,请试着重新运行!!! please re-run this program!")
+        pass
+    if user_id is None:
+        matched = re.search(r'"user_id"\s*:\s*"?(\d+)', id_response.text or "")
+        if matched:
+            user_id = matched.group(1)
+    if user_id is None:
+        if "login" in str(id_response.url).lower() or "登录" in (id_response.text or ""):
+            raise LoginExpiredError("获取 user_id 时被要求登录，cookie 已失效，请重新登录并更新 cookie")
+        raise Exception("获取不了 user_id（HTTP " + str(id_response.status_code) + "），请检查 cookie 是否有效后重新运行")
+    return user_id
 
 
 def fetch_user_courses():
@@ -2166,34 +2515,52 @@ def fetch_user_courses():
 
 
 def run_course_menu():
+    global current_user_id
     user_id = ""
-    if video_auto_watch_enabled:
+    try:
         user_id = fetch_user_id()
+    except LoginExpiredError:
+        raise
+    except Exception as e:
+        if video_auto_watch_enabled:
+            raise
+        print("[提示] " + str(e) + "；讨论区将只依赖本地记录判断是否发过言")
+    current_user_id = user_id
     your_courses = fetch_user_courses()
 
     for index, value in enumerate(your_courses):
         print("编号：" + str(index + 1) + " 课名：" + str(value["course_name"]))
 
-    flag = True
-    while(flag):
-        number = input("你想刷哪门课呢？请输入编号。输入0表示全部课程都刷一遍\n")
+    while True:
+        number = input("你想刷哪门课呢？请输入编号。输入0表示全部课程都刷一遍\n").strip()
         # 输入不合法则重新输入
-        if not (number.isdigit()) or int(number) > len(your_courses):
+        if not number.isdigit() or int(number) > len(your_courses):
             print("输入不合法！")
             continue
-        elif int(number) == 0:
-            flag = False    # 输入合法则不需要循环
-            # 0 表示全部刷一遍
-            for ins in your_courses:
-                run_course(ins, user_id)
-        else:
-            flag = False    # 输入合法则不需要循环
-            # 指定序号的课程刷一遍
-            number = int(number) - 1
-            run_course(your_courses[number], user_id)
-        print("搞定啦")
+        break
+
+    if int(number) == 0:
+        # 0 表示全部刷一遍
+        for ins in your_courses:
+            run_course(ins, user_id)
+    else:
+        # 指定序号的课程刷一遍
+        run_course(your_courses[int(number) - 1], user_id)
+    print("搞定啦")
+
+
+def main():
+    try:
+        run_course_menu()
+    except LoginExpiredError as e:
+        print("\n[登录失效] " + str(e))
+        print("请重新登录雨课堂，重新抓 cookie 填到 config_local.py 后再运行。可以先双击 check.bat 自检。")
+        return 2
+    except KeyboardInterrupt:
+        print("\n已手动停止。")
+        return 130
+    return 0
 
 
 if __name__ == "__main__":
-    run_course_menu()
-
+    raise SystemExit(main())

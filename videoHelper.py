@@ -27,15 +27,17 @@ sessionid = ""  # 需改成自己的
 university_id = ""  # 需改成自己的
 url_root = ""  # 按需修改域名 example:https://*****.yuketang.cn/
 raw_cookie = ""  # 可选：找不到上面三项时，把整条 Cookie 请求头粘到这里，脚本自动解析
-learning_rate = 50  # fast 模式下每次心跳推进的秒数；服务端单次最多只认 50
+learning_rate = 30  # fast 模式下每次心跳推进的秒数；服务端单次最多只认 50
 video_auto_watch_enabled = True
 # 视频刷课模式：
-#   "fast"     每 ~0.4 秒推进 learning_rate 秒，约百倍速。最快，但"计入时长"远超真实耗时，容易被服务端识别。
+#   "fast"     每 video_fast_interval 秒推进 learning_rate 秒（默认 3 秒推进 30 秒，约 10 倍速）。
+#              间隔太短服务器会频繁返回 429；遇到 429 会自动拉长间隔。
 #   "realtime" 按真实时间推进：每 video_heartbeat_interval 秒发一次心跳，推进 interval × video_realtime_speed 秒。
 #              和真人开倍速看一样慢，但观看时长与真实耗时一致。
 video_watch_mode = "fast"
 video_realtime_speed = 2.0  # realtime 模式的播放倍速（网页播放器最高 2 倍）
 video_heartbeat_interval = 5  # realtime 模式的心跳间隔（秒）
+video_fast_interval = 3.0  # fast 模式的心跳间隔（秒），低于 1 秒很容易触发 429
 request_timeout = 15
 # 请求使用的浏览器 UA，建议换成你自己浏览器的（F12 -> Console 输入 navigator.userAgent）
 user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
@@ -151,6 +153,8 @@ http = requests.Session()
 current_user_id = ""
 
 RETRYABLE_STATUS = (429, 500, 502, 503, 504)
+# 累计收到的 429 次数，刷视频时据此自动放慢心跳
+throttled_count = 0
 
 
 class LoginExpiredError(Exception):
@@ -172,6 +176,7 @@ def request_with_retry(method, url, retries=4, idempotent=None, **kwargs):
       超时后服务端可能已经处理过，重发会多消耗作答机会或重复发帖，所以直接报错。
     - 课程域名下返回 401 或被重定向到登录页：抛 LoginExpiredError
     """
+    global throttled_count
     if idempotent is None:
         idempotent = method.upper() == "GET"
     kwargs.setdefault("timeout", request_timeout)
@@ -191,6 +196,9 @@ def request_with_retry(method, url, retries=4, idempotent=None, **kwargs):
                 raise
             last_error = e
         else:
+            if response.status_code == 429:
+                throttled_count += 1
+                wait = 5.0 * attempt  # 限流时退避更久：5 / 10 / 15 秒
             retryable = response.status_code == 429 or (idempotent and response.status_code in RETRYABLE_STATUS)
             if retryable and attempt < retries:
                 retry_after = response.headers.get("Retry-After", "")
@@ -2437,7 +2445,7 @@ def one_video_watcher(video_id, video_name, cid, user_id, classroomid, skuid):
         print("[慢速模式] " + str(speed) + " 倍速，预计还需约 " + str(int(remaining_seconds // 60) + 1) + " 分钟")
     else:
         speed = 2
-        interval = 0.4
+        interval = max(float(video_fast_interval), 0.5)
         step = max(min(int(learning_rate), 50), 1)
     max_rounds = int(float(video_length) / step) + 40
     rounds = 0
@@ -2445,6 +2453,7 @@ def one_video_watcher(video_id, video_name, cid, user_id, classroomid, skuid):
     while not completed and float(val) <= 0.95 and rounds < max_rounds:
         rounds += 1
         beat_started = time.time()
+        throttled_before = throttled_count
         video_frame = min(float(video_frame) + step, float(video_length) + 9)
         heart_data = {
             "i": 5,
@@ -2499,6 +2508,10 @@ def one_video_watcher(video_id, video_name, cid, user_id, classroomid, skuid):
             raise
         except Exception as e:
             print("[提示] 心跳后仍读不到进度（video_id=" + video_id + "）：" + e.__class__.__name__ + " " + str(e))
+        # 这一轮被限流（429 或"Expected available in"）就把心跳间隔翻倍，最多 30 秒
+        if (throttled_count > throttled_before or throttled) and interval < 30:
+            interval = min(interval * 2, 30.0)
+            print("[限流] 服务器返回 429，心跳间隔放慢到 " + str(round(interval, 1)) + " 秒")
         # 按设定间隔发心跳（扣掉请求本身花掉的时间）
         time.sleep(max(interval - (time.time() - beat_started), 0.1))
     if not completed and float(val) <= 0.95:

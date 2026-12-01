@@ -112,7 +112,7 @@ AI 请求遇到 429 / 5xx 会自动重试；推理模型输出的 `<think>` 思�
 - `video_auto_watch_enabled`
   `True` 表示刷视频，`False` 表示跳过视频只跑考试链路
 - `video_watch_mode`
-  `"fast"`（默认）约百倍速，最快但观看时长远超真实耗时，容易被识别；
+  `"fast"`（默认）每 `video_fast_interval` 秒（默认 3）推进 `learning_rate` 秒（默认 30），约 10 倍速，遇到 429 会自动放慢；
   `"realtime"` 按真实时间 × `video_realtime_speed`（默认 2 倍）推进，慢但和真人看一样
 - `user_agent`
   请求使用的浏览器 UA，建议换成你自己浏览器的（F12 → Console 输入 `navigator.userAgent`）

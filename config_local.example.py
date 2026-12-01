@@ -36,7 +36,8 @@ study_helper_model = ""
 # search_helper_enabled = False
 
 # ===== 视频刷课模式 =====
-# "fast"：约百倍速，最快，但观看时长远超真实耗时，容易被识别
+# "fast"：默认每 3 秒推进 30 秒，约 10 倍速；还嫌快或经常 429，可调大间隔：
+# video_fast_interval = 5.0
 # "realtime"：按真实时间 × 倍速推进，慢，但和真人开倍速看一样
 # video_watch_mode = "realtime"
 # video_realtime_speed = 2.0

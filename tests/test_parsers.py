@@ -182,5 +182,17 @@ class LoginCheckTest(unittest.TestCase):
             vh.check_login_response("https://exam.example.com/api", response)
 
 
+class ThrottleRetryTest(unittest.TestCase):
+    def test_429_is_counted_and_retried_with_longer_wait(self):
+        ok = mock.Mock(status_code=200, history=[], url="https://example.com/a", headers={})
+        limited = mock.Mock(status_code=429, history=[], url="https://example.com/a", headers={})
+        before = vh.throttled_count
+        with mock.patch.object(vh.http, "request", side_effect=[limited, ok]),                 mock.patch.object(vh.time, "sleep") as sleep:
+            response = vh.request_with_retry("GET", "https://example.com/a")
+        self.assertIs(response, ok)
+        self.assertEqual(vh.throttled_count, before + 1)
+        sleep.assert_called_once_with(5.0)
+
+
 if __name__ == "__main__":
     unittest.main()

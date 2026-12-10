@@ -10,9 +10,9 @@
 
 不想装 Python 的话，直接到 [Releases](https://github.com/Lykon661/yuketang/releases/latest) 下载 `yuketang-windows-x64-*.zip`：
 
-1. 完整解压，双击 `run.bat`，首次会自动生成 `config_local.py` 并用记事本打开
-2. 填好 `url_root`、Cookie 和 AI 配置后保存，双击 `check.bat` 自检
-3. 再双击 `run.bat` 开始，详见压缩包里的 `使用说明.txt`
+1. 完整解压，双击 `run.bat`，首次会自动打开浏览器，在里面扫码登录雨课堂
+2. 登录后脚本自动把域名和 cookie 写进 `config_local.py`，再按提示填 AI 接口（可跳过）
+3. 之后照常选课开始；cookie 过期时双击 `login.bat` 重新登录即可，详见压缩包里的 `使用说明.txt`
 
 压缩包内置 Python 运行环境和全部依赖，考试功能默认使用系统自带的 Edge / Chrome。
 推送 `v*` 标签或在网页上发布 Release 时由 GitHub Actions 自动构建并上传（`.github/workflows/release.yml`）。
@@ -70,7 +70,19 @@ cp config_local.example.py config_local.py        # macOS / Linux
 
 也可以直接改 `videoHelper.py` 顶部的配置，但**千万别把填了凭证的文件提交上去**。
 
-### 课程登录信息
+### 课程登录信息（自动获取）
+
+运行 `python login.py`（Windows 双击 `login.bat`），或直接运行 `videoHelper.py`：登录信息为空时会自动打开浏览器，
+你在里面正常登录雨课堂（扫码即可），脚本读出当前域名和 cookie，写进 `config_local.py`，其他配置原样保留。
+
+- 首次会问学校雨课堂网址，可以输 `scut` 这样的前缀或完整网址；直接回车则按你登录的页面自动识别
+- 运行中遇到登录失效（401 / 被重定向到登录页）会自动打开浏览器重新登录一次，然后重新开始
+- 换学校：`python login.py --new-domain`
+- 浏览器沿用考试功能的顺序：Playwright 自带 Chromium → 系统 Edge → Chrome，免安装版无需额外下载
+- 登录用独立的浏览器资料目录 `browser_profile/`（已在 `.gitignore` 里），不影响你平时的浏览器
+- 不想自动登录：`config_local.py` 里设 `auto_login_enabled = False`，照旧手填下面几项
+
+手动填写时需要：
 
 - `csrftoken`
 - `sessionid`

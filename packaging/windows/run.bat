@@ -11,18 +11,7 @@ if not exist "runtime\python.exe" (
     exit /b 1
 )
 
-if not exist "config_local.py" (
-    copy /y "config_local.example.py" "config_local.py" >nul
-    echo ==================================================
-    echo   首次运行：已生成 config_local.py
-    echo   请在打开的记事本里填好 cookie、url_root 和 AI 配置并保存，
-    echo   然后先双击 check.bat 自检，再双击 run.bat 开始。
-    echo ==================================================
-    start "" notepad "config_local.py"
-    pause
-    exit /b 0
-)
-
+rem 首次运行没有 config_local.py 时，会自动打开浏览器让你登录雨课堂，并把配置写好
 "runtime\python.exe" videoHelper.py
 set EXITCODE=%ERRORLEVEL%
 

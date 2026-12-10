@@ -27,6 +27,7 @@ sessionid = ""  # 需改成自己的
 university_id = ""  # 需改成自己的
 url_root = ""  # 按需修改域名 example:https://*****.yuketang.cn/
 raw_cookie = ""  # 可选：找不到上面三项时，把整条 Cookie 请求头粘到这里，脚本自动解析
+auto_login_enabled = True  # 上面几项为空或登录失效时，自动打开浏览器让你登录并写回 config_local.py
 learning_rate = 30  # fast 模式下每次心跳推进的秒数；服务端单次最多只认 50
 video_auto_watch_enabled = True
 # 视频刷课模式：
@@ -95,48 +96,98 @@ try:
 except ImportError:
     pass
 
-# url_root 必须以 / 结尾，否则后面所有接口地址都会拼错
-url_root = str(url_root or "").strip()
-if url_root and not url_root.endswith("/"):
-    url_root += "/"
+def apply_auth_config():
+    """根据 url_root / raw_cookie / csrftoken 等全局配置整理登录信息，并重建请求头。
+    启动时调用一次；自动登录写入新 cookie 后再调用一次。"""
+    global url_root, csrftoken, sessionid, university_id, headers
 
-# ---- 备用方案：整条 Cookie 请求头 → 自动解析出 csrftoken / sessionid / university_id ----
-# 用法：F12 -> Network(网络) -> 刷新页面 -> 点任意一个 yuketang.cn 的请求
-#       -> Headers(标头) -> Request Headers -> 找到 Cookie，复制它后面整串
-#       -> 粘到上面 raw_cookie = "" 的引号里，形如：
-#       "csrftoken=xxx; sessionid=yyy; university_id=zzz; platform_id=3; ..."
-# 粘了 raw_cookie 之后，上面那三项会被自动覆盖，不用再手填。
-if raw_cookie.strip():
-    _raw_cookie_text = raw_cookie.strip()
-    if _raw_cookie_text.lower().startswith("cookie:"):
-        _raw_cookie_text = _raw_cookie_text.split(":", 1)[1]
-    _cookie_pairs = {}
-    for _cookie_seg in _raw_cookie_text.replace("\r", " ").replace("\n", " ").split(";"):
-        _cookie_seg = _cookie_seg.strip()
-        if "=" in _cookie_seg:
-            _cookie_key, _cookie_value = _cookie_seg.split("=", 1)
-            _cookie_pairs[_cookie_key.strip().lower()] = _cookie_value.strip()
-    csrftoken = _cookie_pairs.get("csrftoken") or csrftoken
-    sessionid = _cookie_pairs.get("sessionid") or sessionid
-    university_id = _cookie_pairs.get("university_id") or university_id
-    _cookie_now = {"csrftoken": csrftoken, "sessionid": sessionid, "university_id": university_id}
-    _cookie_missing = [_n for _n in ("csrftoken", "sessionid", "university_id") if not str(_cookie_now[_n]).strip()]
-    if _cookie_missing:
-        print("[配置提示] raw_cookie 里没解析出这几项：" + "、".join(_cookie_missing))
-        print("[配置提示] 实际出现的 cookie 名：" + ("、".join(sorted(_cookie_pairs)) if _cookie_pairs else "（一个都没解析到）"))
-        print("[配置提示] 如果列表里连 csrftoken / sessionid 都没有，说明你抓的那个请求不属于登录雨课堂的域，换个请求重新抓。")
+    # url_root 必须以 / 结尾，否则后面所有接口地址都会拼错
+    url_root = str(url_root or "").strip()
+    if url_root and not url_root.endswith("/"):
+        url_root += "/"
 
-headers = {
-    'User-Agent': user_agent,
-    'Content-Type': 'application/json',
-    'Cookie': 'csrftoken=' + csrftoken + '; sessionid=' + sessionid + '; university_id=' + university_id + '; platform_id=3',
-    'x-csrftoken': csrftoken,
-    'sec-fetch-dest': 'empty',
-    'sec-fetch-mode': 'cors',
-    'sec-fetch-site': 'same-origin',
-    'university-id': university_id,
-    'xtbz': 'cloud'
-}
+    # ---- 备用方案：整条 Cookie 请求头 → 自动解析出 csrftoken / sessionid / university_id ----
+    # 用法：F12 -> Network(网络) -> 刷新页面 -> 点任意一个 yuketang.cn 的请求
+    #       -> Headers(标头) -> Request Headers -> 找到 Cookie，复制它后面整串
+    #       -> 粘到上面 raw_cookie = "" 的引号里，形如：
+    #       "csrftoken=xxx; sessionid=yyy; university_id=zzz; platform_id=3; ..."
+    # 粘了 raw_cookie 之后，上面那三项会被自动覆盖，不用再手填。
+    if str(raw_cookie or "").strip():
+        _raw_cookie_text = raw_cookie.strip()
+        if _raw_cookie_text.lower().startswith("cookie:"):
+            _raw_cookie_text = _raw_cookie_text.split(":", 1)[1]
+        _cookie_pairs = {}
+        for _cookie_seg in _raw_cookie_text.replace("\r", " ").replace("\n", " ").split(";"):
+            _cookie_seg = _cookie_seg.strip()
+            if "=" in _cookie_seg:
+                _cookie_key, _cookie_value = _cookie_seg.split("=", 1)
+                _cookie_pairs[_cookie_key.strip().lower()] = _cookie_value.strip()
+        csrftoken = _cookie_pairs.get("csrftoken") or csrftoken
+        sessionid = _cookie_pairs.get("sessionid") or sessionid
+        university_id = _cookie_pairs.get("university_id") or university_id
+        _cookie_now = {"csrftoken": csrftoken, "sessionid": sessionid, "university_id": university_id}
+        _cookie_missing = [_n for _n in ("csrftoken", "sessionid", "university_id") if not str(_cookie_now[_n]).strip()]
+        if _cookie_missing:
+            print("[配置提示] raw_cookie 里没解析出这几项：" + "、".join(_cookie_missing))
+            print("[配置提示] 实际出现的 cookie 名：" + ("、".join(sorted(_cookie_pairs)) if _cookie_pairs else "（一个都没解析到）"))
+            print("[配置提示] 如果列表里连 csrftoken / sessionid 都没有，说明你抓的那个请求不属于登录雨课堂的域，换个请求重新抓。")
+
+    csrftoken = str(csrftoken or "").strip()
+    sessionid = str(sessionid or "").strip()
+    university_id = str(university_id or "").strip()
+    headers = {
+        'User-Agent': user_agent,
+        'Content-Type': 'application/json',
+        'Cookie': 'csrftoken=' + csrftoken + '; sessionid=' + sessionid + '; university_id=' + university_id + '; platform_id=3',
+        'x-csrftoken': csrftoken,
+        'sec-fetch-dest': 'empty',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-site': 'same-origin',
+        'university-id': university_id,
+        'xtbz': 'cloud'
+    }
+
+
+headers = {}
+apply_auth_config()
+
+
+def missing_auth_config():
+    """返回还没填的登录配置项名字列表（空列表 = 都填了）。"""
+    values = {"url_root": url_root, "csrftoken": csrftoken, "sessionid": sessionid, "university_id": university_id}
+    return [name for name, value in values.items() if not str(value or "").strip()]
+
+
+def auto_login(ask_ai=False):
+    """打开浏览器让用户登录雨课堂，自动把域名和 cookie 写进 config_local.py 并立即生效。
+    成功返回 True；关闭了自动登录、没装 playwright、找不到浏览器或超时都返回 False。"""
+    global url_root, csrftoken, sessionid, university_id, raw_cookie
+    global study_helper_api_url, study_helper_api_key, study_helper_model
+    if not auto_login_enabled:
+        return False
+    try:
+        import login_helper
+        values = login_helper.interactive_login(url_root)
+    except Exception as e:
+        print("[自动登录] 没成功：" + str(e))
+        return False
+    url_root = values["url_root"]
+    csrftoken = values["csrftoken"]
+    sessionid = values["sessionid"]
+    university_id = values["university_id"]
+    raw_cookie = ""
+    apply_auth_config()
+    if ask_ai and not str(study_helper_api_key or "").strip():
+        ai_values = login_helper.prompt_ai_config()
+        study_helper_api_url = ai_values.get("study_helper_api_url", study_helper_api_url)
+        study_helper_api_key = ai_values.get("study_helper_api_key", study_helper_api_key)
+        study_helper_model = ai_values.get("study_helper_model", study_helper_model)
+    return True
+
+
+MANUAL_LOGIN_HINT = ("也可以手动填写：浏览器登录雨课堂后按 F12 → Network → 任意请求的 Cookie 整条复制到 "
+                     "config_local.py 的 raw_cookie，并填好 url_root。")
+
 
 leaf_type = {
     "video": 0,
@@ -2600,11 +2651,22 @@ def run_course_menu():
 
 def main():
     try:
-        run_course_menu()
-    except LoginExpiredError as e:
-        print("\n[登录失效] " + str(e))
-        print("请重新登录雨课堂，重新抓 cookie 填到 config_local.py 后再运行。可以先双击 check.bat 自检。")
-        return 2
+        if missing_auth_config():
+            print("[配置] 还没有雨课堂登录信息（缺 " + "、".join(missing_auth_config()) + "），先打开浏览器登录一次。")
+            if not auto_login(ask_ai=True):
+                print(MANUAL_LOGIN_HINT)
+                return 1
+        for attempt in (1, 2):
+            try:
+                run_course_menu()
+                break
+            except LoginExpiredError as e:
+                print("\n[登录失效] " + str(e))
+                if attempt == 1 and auto_login():
+                    print("[自动登录] 已更新登录信息，重新开始。")
+                    continue
+                print("请运行 login.bat 重新登录（或手动更新 config_local.py 里的 cookie）后再运行。")
+                return 2
     except KeyboardInterrupt:
         print("\n已手动停止。")
         return 130

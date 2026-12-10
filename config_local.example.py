@@ -10,7 +10,9 @@ config_local.py 已被 .gitignore 忽略，不会被提交到仓库。
 """
 
 # ===== 雨课堂登录态 =====
-# 浏览器登录雨课堂后按 F12 -> Application -> Cookies，找到对应域名下的
+# 一般不用手填：双击 login.bat（或直接 run.bat）会打开浏览器让你扫码登录，
+# 登录后自动把下面四项写进 config_local.py；cookie 过期时再双击 login.bat 即可。
+# 想手填的话：浏览器登录雨课堂后按 F12 -> Application -> Cookies，找到对应域名下的
 # csrftoken / sessionid / university_id 三个字段
 csrftoken = ""
 sessionid = ""

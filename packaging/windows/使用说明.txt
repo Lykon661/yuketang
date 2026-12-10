@@ -5,25 +5,25 @@
 
 一、首次使用
 1. 把压缩包【完整解压】到一个文件夹（路径里最好不要有空格以外的特殊符号），不要在压缩包里直接双击运行。
-2. 双击 run.bat。第一次会自动生成 config_local.py 并用记事本打开。
-3. 在记事本里填写：
-   - url_root：你学校的雨课堂域名，例如 https://scut.yuketang.cn/（带 https:// 和结尾的 /）
-   - raw_cookie：浏览器登录雨课堂后按 F12 → Network（网络）→ 点任意一个请求 →
-     请求标头里的 Cookie 整条复制粘贴进来（或者分别填 csrftoken / sessionid / university_id）
-   - study_helper_api_url / study_helper_api_key / study_helper_model：
-     AI 接口（OpenAI 兼容），例如 DeepSeek 填 https://api.deepseek.com/v1
-   填完按 Ctrl+S 保存。
-4. 双击 check.bat 自检，看到全部 [OK] 再继续。
-5. 双击 run.bat，按提示输入课程编号开始。
+2. 双击 run.bat。第一次会问你学校雨课堂的网址（例如输入 scut，或直接回车），
+   然后自动打开浏览器（用电脑自带的 Edge 或 Chrome）。
+3. 在浏览器里正常登录雨课堂（扫码即可），进到「我的课程」页面。
+   脚本会自动读出域名和 cookie，写进 config_local.py，不用自己按 F12 找。
+4. 接着按提示填 AI 接口（OpenAI 兼容，例如 DeepSeek 填 https://api.deepseek.com/v1）、API Key 和模型名；
+   只刷视频可以直接回车跳过。
+5. 按提示输入课程编号开始。想先确认配置，可以双击 check.bat 自检。
 
 二、常见问题
-- 提示登录失效：cookie 过期了，重新从浏览器复制 Cookie 填到 config_local.py。
-- 考试功能需要浏览器：默认直接用电脑自带的 Edge（Win10/11 都有）或 Chrome。
+- 提示登录失效：脚本会自动再打开浏览器让你登录一次；也可以随时双击 login.bat 重新登录。
+- 换学校 / 域名识别错了：在这个文件夹打开命令行，运行  login.bat --new-domain
+- 自动登录用不了（浏览器打不开等）：仍可手动填写。浏览器登录雨课堂后按 F12 → Network（网络）→
+  点任意一个请求 → 请求标头里的 Cookie 整条复制到 config_local.py 的 raw_cookie，并填好 url_root。
+- 浏览器：默认直接用电脑自带的 Edge（Win10/11 都有）或 Chrome。
   两者都没有时，运行 install_browser.bat 下载独立的 Chromium。
 - 运行中按 Ctrl+C 可随时停止；重跑会跳过已完成的讨论和已答的考试题。
 - 更多配置项（视频模式、倍速、讨论区、考试开关等）见 config_local.py 里的注释和 README.md。
 
 三、升级
-下载新版压缩包解压后，把旧文件夹里的 config_local.py 和 discussion_posted.json 复制过去即可。
+下载新版压缩包解压后，把旧文件夹里的 config_local.py、discussion_posted.json（以及 browser_profile 文件夹，可省去重新扫码）复制过去即可。
 
-注意：config_local.py 里是你的登录凭证和 API Key，不要发给别人。
+注意：config_local.py 和 browser_profile 文件夹里是你的登录凭证和 API Key，不要发给别人。

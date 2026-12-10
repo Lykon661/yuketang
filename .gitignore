@@ -156,5 +156,8 @@ test-results/
 *.orig
 *.rej
 
+# 自动登录用的浏览器资料目录（含登录态）
+browser_profile/
+
 # 本地运行记录
 discussion_posted.json

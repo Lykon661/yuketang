@@ -1,5 +1,12 @@
 # 更新日志 / 优化说明
 
+## 2026-12-10 浏览器扫码登录，自动填写配置
+
+- 新增 `login.py` / `login.bat`：打开浏览器登录雨课堂，自动读取域名和 `csrftoken` / `sessionid` / `university_id` 写进 `config_local.py`（其他配置原样保留，`raw_cookie` 会清空以免覆盖新值）
+- `videoHelper.py` 启动时登录信息为空会自动走登录；运行中登录失效会自动重新登录一次再重来（`auto_login_enabled = False` 可关闭）
+- 首次登录后可在命令行直接填写 AI 接口，不用再开记事本
+- 免安装版：首次运行不再弹记事本，`check.bat` 缺登录信息时也会引导登录；新增 `login.bat`
+
 ## 2026-12-01 降低默认刷课速度
 
 - fast 模式心跳间隔从约 0.4 秒改为 3 秒（新增 `video_fast_interval`），`learning_rate` 默认从 50 降到 30，约 10 倍速，避免服务器频繁返回 429

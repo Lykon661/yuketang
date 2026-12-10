@@ -34,6 +34,10 @@ def section(title):
 
 failures = []
 
+if vh.missing_auth_config() and vh.auto_login_enabled:
+    print("还没有雨课堂登录信息（缺 " + "、".join(vh.missing_auth_config()) + "），先打开浏览器登录一次。")
+    vh.auto_login()
+
 section("1 / 3  基础配置")
 root = str(vh.url_root or "").strip()
 print("  url_root      =", root or "(空)")
@@ -62,8 +66,8 @@ if missing:
 
 if failures:
     section("结论")
-    print("  配置不完整，先补上面的项再跑。")
-    print("  小技巧：如果单独找这三项太麻烦，只填 raw_cookie 一行即可")
+    print("  配置不完整。双击 login.bat 扫码登录，脚本会自动填好这几项。")
+    print("  也可以手动填：只填 raw_cookie 一行即可")
     print("          （把整条 Cookie 请求头粘进去，脚本自动拆出三项）。")
     sys.exit(1)
 
@@ -82,7 +86,7 @@ print("  HTTP " + str(resp.status_code))
 
 if resp.status_code in (301, 302, 303, 307, 308):
     print("  " + BAD + " 被重定向到：" + str(resp.headers.get("Location"))[:200])
-    print("       这是典型的「登录态已失效」。重新登录雨课堂，重抓一次 cookie。")
+    print("       这是典型的「登录态已失效」。双击 login.bat 重新登录即可自动更新 cookie。")
     failures.append("登录态失效")
 elif resp.status_code in (401, 403, 419):
     print("  " + BAD + " 被拒绝。" + " 403/419 一般是 csrftoken 不对或域名不对。")
@@ -105,7 +109,7 @@ else:
 
 if failures:
     section("结论")
-    print("  登录态不可用，先修上面的问题。")
+    print("  登录态不可用，先修上面的问题（cookie 过期就双击 login.bat 重新登录）。")
     sys.exit(1)
 
 section("3 / 3  课程列表检查")
